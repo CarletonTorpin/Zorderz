@@ -93,10 +93,11 @@ class ZJOB_Home_Day {
 		foreach ( $got['visits'] as $v ) {
 			$pid = self::project_of( (int) $v['estimate_id'] );
 			unset( $v['estimate_id'] );
-			$v['open'] = '' !== $pid ? array( 'project_id' => $pid ) : null;
+			$v['open'] = '' !== $pid ? array( 'project_id' => $pid ) : array( 'job' => (int) $v['job'] );
 			if ( empty( $v['started'] ) ) {
 				$v['act'] = array(
 					'label'  => __( 'Start', 'zorderz' ),
+					'did'    => 'zjob_started',   // the event that says so on the page
 					'action' => 'zjob_set_status',
 					'data'   => array( 'nonce' => wp_create_nonce( ZJOB_NONCE ), 'id' => (int) $v['job'], 'status' => 'in_progress', 'expected' => 'open' ),
 				);
@@ -105,13 +106,15 @@ class ZJOB_Home_Day {
 			}
 			$day['visits'][] = $v;
 		}
+		$alone = ZJOB_Book::on( $uid );   // one person knows their customers by name
 		if ( $got['late'] > 0 ) {
+			$who            = $alone && 1 === $got['late'] ? $got['overdue'] : array();
 			$day['notes'][] = array(
 				'key'   => 'late',
 				/* translators: %d: how many jobs */
-				'text'  => sprintf( _n( '%d job is past its time. Finish it, or give it a new one', '%d jobs are past their time. Finish them, or give them a new one', $got['late'], 'zorderz' ), $got['late'] ),
+				'text'  => $who && '' !== $who['name'] ? sprintf( /* translators: %s: a customer's name */ __( 'The visit for %s is past its time. Finish it, or pick another day', 'zorderz' ), $who['name'] ) : sprintf( _n( '%d job is past its time. Finish it, or give it a new one', '%d jobs are past their time. Finish them, or give them a new one', $got['late'], 'zorderz' ), $got['late'] ),
 				'app'   => 'jobs',
-				'open'  => array( 'bucket' => 'present' ),
+				'open'  => $who ? array( 'job' => $who['job'] ) : array( 'bucket' => 'present' ),
 				'order' => 5,
 			);
 		}
@@ -120,7 +123,7 @@ class ZJOB_Home_Day {
 			$day['notes'][] = array(
 				'key'   => 'no_time',
 				/* translators: %d: how many jobs */
-				'text'  => sprintf( _n( '%d job has no time yet', '%d jobs have no time yet', $got['no_time'], 'zorderz' ), $got['no_time'] ),
+				'text'  => $alone && $one && '' !== $one['name'] ? sprintf( /* translators: %s: a customer's name */ __( 'The job for %s has no day yet', 'zorderz' ), $one['name'] ) : sprintf( _n( '%d job has no time yet', '%d jobs have no time yet', $got['no_time'], 'zorderz' ), $got['no_time'] ),
 				'app'   => 'jobs',
 				'open'  => array_filter( array( 'bucket' => 'present', 'project_id' => $one ? self::project_of( $one['estimate_id'] ) : '', 'set_time' => $one['job'] ?? 0 ) ),
 				'order' => 10,
@@ -130,7 +133,7 @@ class ZJOB_Home_Day {
 	}
 
 	/**
-	 * One person's jobs as the day shows them: { visits, late, no_time, untimed (the first of those: { job, estimate_id }), over }. Two jobs on one visit (two lines of one
+	 * One person's jobs as the day shows them: { visits, late, overdue (the first of those: { job, name }), no_time, untimed (the first of those: { job, estimate_id, name }), over }. Two jobs on one visit (two lines of one
 	 * estimate done together) are one visit. over: the visits whose jobs are all finished or cancelled, before their time was
 	 * up: they stay on the calendar, and are not what comes next. One that was started without a time is what is being done
 	 * now, for half a day like any other. PURE.
@@ -138,10 +141,12 @@ class ZJOB_Home_Day {
 	 * @param array[] $rows the app's rows
 	 */
 	public static function parts( array $rows, int $now ): array {
-		$out  = array( 'visits' => array(), 'late' => 0, 'no_time' => 0, 'untimed' => array() );
+		$out  = array( 'visits' => array(), 'late' => 0, 'overdue' => array(), 'no_time' => 0, 'untimed' => array() );
 		$over = array();
 		foreach ( $rows as $r ) {
-			$st = (string) ( $r['status'] ?? '' );
+			$st   = (string) ( $r['status'] ?? '' );
+			$name = trim( (string) ( $r['customer_name'] ?? '' ) );
+			$name = '' !== $name ? $name : trim( (string) ( $r['customer_business'] ?? '' ) );
 			if ( 'open' !== $st && 'in_progress' !== $st ) {
 				if ( (int) ( $r['scheduled_appt_id'] ?? 0 ) > 0 ) {
 					$over[] = 'appt:' . (int) $r['scheduled_appt_id'];
@@ -156,12 +161,13 @@ class ZJOB_Home_Day {
 			}
 			if ( 0 === $at ) {
 				++$out['no_time'];
-				$out['untimed'] = $out['untimed'] ? $out['untimed'] : array( 'job' => (int) ( $r['id'] ?? 0 ), 'estimate_id' => (int) ( $r['estimate_id'] ?? 0 ) );
+				$out['untimed'] = $out['untimed'] ? $out['untimed'] : array( 'job' => (int) ( $r['id'] ?? 0 ), 'estimate_id' => (int) ( $r['estimate_id'] ?? 0 ), 'name' => $name );
 				continue;
 			}
 			$end = max( $at, self::utc( $r['scheduled_end_utc'] ?? '' ) );
 			if ( $end <= $now && ! ( $started && $now - $end < 12 * 3600 ) ) {
 				++$out['late'];
+				$out['overdue'] = $out['overdue'] ? $out['overdue'] : array( 'job' => (int) ( $r['id'] ?? 0 ), 'name' => $name );
 				continue;
 			}
 			$appt = (int) ( $r['scheduled_appt_id'] ?? 0 );
@@ -172,14 +178,13 @@ class ZJOB_Home_Day {
 				$out['visits'][ $key ]['started'] = $out['visits'][ $key ]['started'] || $started;
 				continue;
 			}
-			$name                  = trim( (string) ( $r['customer_name'] ?? '' ) );
 			$out['visits'][ $key ] = array(
 				'key'         => $key,
 				'job'         => (int) $r['id'],
 				'estimate_id' => (int) ( $r['estimate_id'] ?? 0 ),
 				'at'          => $at,
 				'end'         => $end,
-				'name'        => '' !== $name ? $name : trim( (string) ( $r['customer_business'] ?? '' ) ),
+				'name'        => $name,
 				'what'        => $what,
 				'address'     => trim( (string) ( $r['customer_address'] ?? '' ) ),
 				'phone'       => trim( (string) ( $r['customer_phone'] ?? '' ) ),
@@ -192,12 +197,12 @@ class ZJOB_Home_Day {
 		return $out;
 	}
 
-	/** The work in one line, out of a job's notes: its lines, without the sizes and the note for the job. */
+	/** The work in one line, out of a job's notes: its lines, without the sizes, the note for the job, and an email address. */
 	public static function what( string $notes ): string {
 		$say = array();
 		foreach ( preg_split( '/\R/', $notes ) as $line ) {
 			$line = trim( $line );
-			if ( '' !== $line && ! preg_match( '/^(?:Size|Note):/', $line ) ) {
+			if ( '' !== $line && ! preg_match( '/^(?:Size|Note|Email):/', $line ) ) {
 				$say[] = $line;
 			}
 		}

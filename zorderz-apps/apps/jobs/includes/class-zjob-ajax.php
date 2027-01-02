@@ -240,6 +240,7 @@ class ZJOB_AJAX {
 				'finish_photos'     => $finish_photos,
 				'no_photo'          => $finish_done && ZJOB_Jobs::without_photo( $r ),
 				'to_bill'           => $bill_id,
+				'of_estimate'       => (int) ( $r['estimate_id'] ?? 0 ) > 0,
 				'closed_at'         => $r['closed_at'] ?? '',
 				'closed_by_name'    => $closer ? $closer->display_name : '',
 				'close_deadline'      => $r['close_deadline'] ?? '',
@@ -251,7 +252,7 @@ class ZJOB_AJAX {
 			];
 		}, $rows );
 		$out = ZJOB_Media::on_cards( $out, $rows, $uid ); // each card's photos, camera and map point, in one read each
-		$out = class_exists( 'ZJOB_Sealed' ) ? ZJOB_Sealed::on_cards( $out, $uid ) : $out; // and what its Show code buttons need
+		$out = class_exists( 'ZJOB_Sealed' ) ? ZJOB_Sealed::on_cards( $out, $uid, array_column( $rows, 'estimate_id', 'id' ) ) : $out; // and what its Show code buttons need
 
 		if ( in_array( $bucket_req, [ 'present', 'future', 'past' ], true ) ) {
 			$out = array_values( array_filter( $out, static function ( $h ) use ( $bucket_req ) {
@@ -595,14 +596,15 @@ class ZJOB_AJAX {
 		$desc = '';
 		foreach ( $lines as $ln ) {
 			$d = trim( (string) ( $ln['description'] ?? '' ) );
-			if ( '' === $d ) {
-				continue;
+			if ( '' === $d || ( is_numeric( $ln['unit_price'] ?? null ) && (float) $ln['unit_price'] < 0 ) ) {
+				continue;   // a discount is money, and no work
 			}
 			$n      = ZJOB_Jobs::count_of( $ln['quantity'] ?? ( $ln['qty'] ?? 0 ) );
 			$sub    = trim( (string) ( $ln['sub_description'] ?? '' ) );
 			$dims   = trim( (string) ( $ln['dimensions'] ?? '' ) );
-			$said[] = ( $n > 0 && 1 !== $n ? $n . ' × ' : '' ) . $d . ( '' !== $sub ? ' (' . $sub . ')' : '' ) . ( '' !== $dims ? ', ' . $dims : '' );
-			$desc   = '' !== $desc ? $desc : $d;
+			$much   = class_exists( 'ZEST_Typed_Sums' ) ? ZEST_Typed_Sums::measured( $d, (float) $n ) : '';   // "Paint fence (300 sq ft)", and not "300 × Paint fence (per sq ft)"
+			$said[] = ( '' !== $much ? $much : ( $n > 0 && 1 !== $n ? $n . ' × ' : '' ) . $d ) . ( '' !== $sub ? ' (' . $sub . ')' : '' ) . ( '' !== $dims ? ', ' . $dims : '' );
+			$desc   = '' !== $desc ? $desc : ( '' !== $much ? $much : $d );
 			$c      = sanitize_key( (string) ( $ln['component'] ?? '' ) );
 			$kind   = '' !== $kind || '' === $c || 'other' === $c ? $kind : $c;
 		}
@@ -622,6 +624,14 @@ class ZJOB_AJAX {
 			$res = ZJOB_Jobs::set_schedule( $id, $start, $min, $uid );
 			$out['scheduled'] = ! empty( $res['ok'] );
 			$out['message']   = $out['scheduled'] ? __( 'The job is made and on your schedule.', 'zorderz' ) : __( 'The job is made. Its time could not be set, so set it in Jobs.', 'zorderz' );
+		}
+		$job = (array) ZJOB_Jobs::get( $id );
+		if ( (int) ( $job['estimate_id'] ?? 0 ) > 0 ) {
+			/** One person made a job of an estimate: its customer said yes. */
+			do_action( 'zjob_estimate_made_job', (int) $job['estimate_id'], $uid );
+		}
+		if ( $out['scheduled'] && class_exists( 'ZJOB_Book' ) && ZJOB_Book::on( $uid ) ) {
+			$out['visit'] = ZJOB_Book::booked( $job );   // whoever works alone can tell the customer at once
 		}
 		wp_send_json_success( $out );
 	}

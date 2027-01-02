@@ -875,6 +875,7 @@ class ZSCH_Booking {
 		$links = $shown ? self::links_for( array_values( array_unique( array_map( static function ( $x ) {
 			return (int) $x[0]['id'];
 		}, $shown ) ) ), $viewer_id ) : array();
+		$jobs = self::jobs_for( array_map( static function ( $x ) { return (int) $x[0]['id']; }, $shown ), $viewer_id );
 		foreach ( $shown as list( $r, $owner, $crew ) ) {
 			$link  = $links[ (int) $r['id'] ] ?? null;
 			$place = self::link_place( $link );
@@ -890,6 +891,7 @@ class ZSCH_Booking {
 				'title'        => '' !== $place ? $place : self::place_of_title( (string) $r['title'] ),
 				'project_id'   => $link ? (string) $link['project_id'] : null,
 				'project_code' => $link ? (string) ( $link['code'] ?? '' ) : null,
+				'job_id'       => $jobs[ (int) $r['id'] ] ?? 0,
 				'can_move'     => ! $read_only && empty( $r['repeats'] ) && empty( $r['is_instance'] ) && empty( $r['is_override'] ) && ! empty( $r['can_edit'] ) && empty( $r['time']['stays'] ),
 				'test'         => ! empty( $r['test_visit'] ),   // only the two it is for are ever told
 			) + (array) ( $r['time'] ?? array() );   // whether this person asks about its time, and what is asked
@@ -1386,6 +1388,24 @@ class ZSCH_Booking {
 			}
 		}
 		return $out;
+	}
+
+	/**
+	 * The job an appointment is the time of, where one person runs everything: [ appointment id => job id ]. A press on it then
+	 * opens the job (who, where, what to do next) and not a calendar's form. Nobody answers for a team.
+	 */
+	public static function jobs_for( array $ids, int $viewer_id ): array {
+		$ids = array_values( array_unique( array_filter( array_map( 'intval', $ids ) ) ) );
+		if ( ! $ids || ! has_filter( 'zsch_appointment_jobs' ) ) {
+			return array();
+		}
+		/**
+		 * @param array $jobs [ appointment id => job id ]
+		 * @param int[] $ids
+		 * @param int   $viewer_id
+		 */
+		$m = apply_filters( 'zsch_appointment_jobs', array(), $ids, $viewer_id );
+		return array_intersect_key( array_filter( array_map( 'intval', is_array( $m ) ? $m : array() ) ), array_flip( $ids ) );
 	}
 
 	private static function link_for( int $appt_id, int $viewer_id ): ?array {

@@ -282,6 +282,18 @@ class ZDZ_Item_Engine {
 	}
 
 	/**
+	 * The active items and their prices, as they are kept: whole rows, for a setup file (ZDZ_Setup_File). Small lists only.
+	 *
+	 * @return array{ items: array[], schemes: array[] }
+	 */
+	public static function stored( int $most = 400 ): array {
+		global $wpdb;
+		$items   = (array) $wpdb->get_results( $wpdb->prepare( 'SELECT * FROM ' . self::items_table() . ' WHERE active = 1 ORDER BY sort_order, id LIMIT %d', $most ), ARRAY_A ); // phpcs:ignore WordPress.DB.PreparedSQL.NotPrepared,WordPress.DB.DirectDatabaseQuery -- a fixed table name of this class
+		$schemes = (array) $wpdb->get_results( $wpdb->prepare( 'SELECT * FROM ' . self::schemes_table() . ' ORDER BY id LIMIT %d', 2 * $most ), ARRAY_A ); // phpcs:ignore WordPress.DB.PreparedSQL.NotPrepared,WordPress.DB.DirectDatabaseQuery -- as above
+		return array( 'items' => $items, 'schemes' => $schemes );
+	}
+
+	/**
 	 * All items matching a filter.
 	 *
 	 * @param array $filter Supported keys: type, subtype, sellable, countable

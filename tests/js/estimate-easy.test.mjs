@@ -16,19 +16,19 @@ const ok = (data) => ({ success: true, data });
 const no = (data) => ({ success: false, data });
 const copy = (v) => JSON.parse(JSON.stringify(v));
 const WHO = { name: '', email: '', phone: '', street: '', city: '', state: '', zip: '' };
-const readAs = (items, more = {}) => ok({ job: 9, estimate: { customer: { ...WHO, ...(more.who || {}) }, line_items: items, notes: '', reference: '' }, warnings: [], rejected: more.left || [], ...(more.tax ? { tax_typed: more.tax } : {}) });
+const readAs = (items, more = {}) => ok({ job: 9, estimate: { customer: { ...WHO, ...(more.who || {}) }, line_items: items, notes: '', reference: '' }, warnings: [], rejected: more.left || [], ...(more.tax ? { tax_typed: more.tax } : {}), ...(more.deposit ? { deposit_typed: more.deposit } : {}) });
 const LINE = (description, unit_price, more = {}) => ({ description, item_id: '', quantity: 1, unit_price, own_price: true, ...more });
 const MAY = { approve: true, send: true, accept: true, person: true };
 const sheetOf = (state = {}, more = {}) => ok({ token: 't', base: 'b', rights: {}, lines: [], head: { customer: '', total: 200, billing: false }, words: {}, paper: { number: 'EST-0001', to: [] }, customer: { print: 'p', boxes: { ...WHO } },
   state: { word: 'Not sent', approved: 'no', approved_by: '', approved_on: '', sent_on: '', accepted: '', email: '', needs_email: true, needs_price: false, own_mail: true, by_text: true, tel: '', alone: true, fp: 'f', may: MAY, ...state }, ...more });
 
 /** answers: as in estimate-new.test.mjs. rest: what the setup's own calls answer, by their path. */
-function open(answers = {}, { cfg = {}, setup = {}, rest = {}, globals = {} } = {}) {
-  const sent = [], told = [], said = [], store = {}, tab = {};
+function open(answers = {}, { cfg = {}, setup = {}, rest = {}, globals = {}, tab = {} } = {}) {   // tab: what this tab of the browser still knows
+  const sent = [], told = [], said = [], store = {};
   const keep = (s) => ({ getItem: (k) => (k in s ? s[k] : null), setItem: (k, v) => { s[k] = String(v); }, removeItem: (k) => { delete s[k]; } });
   const p = page({ globals: {
     zdzData: { locale: 'en-US', currencySign: '$', l10n: { decimal: '.', thousands: ',' }, nonce: 'n', apiUrl: '/wp-json/zorderz/v1/', setup: { url: '/setup', named: true, pays: true, left: 2, empty: ['logo', 'address'], parts: {}, text: TEXT, ...setup } },
-    zestWidget: { ajaxurl: '/ajax', nonce: 'n', me: 5, reader: '', billing: '', solo: 1, ...cfg }, localStorage: keep(store), sessionStorage: keep(tab), showToast: (t) => said.push(t), ...globals,
+    zestWidget: { ajaxurl: '/ajax', nonce: 'n', me: 5, reader: '', billing: '', solo: 1, likeFor: 'Like this: new latch $45', ...cfg }, localStorage: keep(store), sessionStorage: keep(tab), showToast: (t) => said.push(t), ...globals,
     fetch: async (url, o) => {
       if (String(url).startsWith('/setup')) {
         const path = String(url).slice(6), body = o.body ? JSON.parse(o.body) : null, a = rest[path] || { success: true, steps: [], left: 1, empty: ['address'], kept: 1 };
@@ -72,6 +72,7 @@ test('a line without a price asks for it where it stands, the total follows the 
   assert.match(ui.review(), /Type what it costs first\./);
   assert.equal(ui.of('zest_create').length, 0);
   ui.type(box, '75');
+  assert.doesNotMatch(ui.review(), /Type what it costs first/, 'it is there now');
   assert.equal(ui.words(ui.p.$('.zest-totals')), 'Total $75.00');
   assert.ok(box.isConnected, 'nothing is drawn over the box they are in');
   ui.left(box);
@@ -82,6 +83,21 @@ test('a line without a price asks for it where it stands, the total follows the 
   assert.deepEqual(ui.told.filter((t) => t[0] === '/prices').map((t) => t[1]), [{ list: [{ name: 'Fix the gate', price: 75 }] }], 'and the price is known from here on');
 });
 
+test('"Save without that line" is gone once the line has its price, or is included', async () => {
+  const ui = await reviewed(readAs([LINE('Fix the gate', 200), LINE('Paint the door', 0), LINE('Haul away', 0)]), { zest_create: ok({ number: 'EST-0001', row_id: 3 }) });
+  await ui.press('Save and send it');
+  assert.equal(ui.buttons('Save without that line').length, 1);
+  ui.type(ui.ask(1, 'price'), '90');
+  assert.equal(ui.buttons('Save without that line').length, 1, 'one still waits');
+  ui.left(ui.ask(1, 'price'));
+  await ui.p.after(200);
+  await ui.press('It is included');
+  assert.equal(ui.buttons('Save without that line').length, 0);
+  assert.doesNotMatch(ui.review(), /Type what it costs first/);
+  await ui.press('Save for later');
+  assert.deepEqual(JSON.parse(ui.of('zest_create')[0].estimate).line_items.map((l) => [l.description, l.unit_price]), [['Fix the gate', 200], ['Paint the door', 90], ['Haul away', 0]]);
+});
+
 test('a line that is in the price of the others is said to be, and then nothing is asked', async () => {
   const ui = await reviewed(readAs([LINE('Fix fence', 200), LINE('Haul away', 0)]), { zest_create: ok({ number: 'EST-0001', row_id: 3 }) });
   await ui.press('It is included');
@@ -90,6 +106,57 @@ test('a line that is in the price of the others is said to be, and then nothing 
   assert.deepEqual(JSON.parse(ui.of('zest_create')[0].estimate).line_items.map((l) => [l.description, l.sub_description, l.unit_price, l.included]), [['Fix fence', undefined, 200, undefined], ['Haul away', 'Included', 0, true]]);
   const one = await reviewed(readAs([LINE('Haul away', 0)]));
   assert.equal(one.buttons('It is included').length, 0, 'in the price of what?');
+});
+
+test('a price by the hour asks how many hours, where nobody said so, and "Just one" is an answer', async () => {
+  const ui = await reviewed(readAs([LINE('Labor (per hour)', 60, { how_many: 'hours' }), LINE('Sand the floor (per sq ft)', 3, { how_many: 'square feet' }), LINE('Parts', 40)]), { zest_create: ok({ number: 'EST-0001', row_id: 3 }) });
+  const hours = ui.ask(0, 'many');
+  assert.match(ui.words(ui.at('zest-preview')), /How many hours\?/);
+  assert.match(ui.words(ui.at('zest-preview')), /How many square feet\?/);
+  assert.equal(ui.ask(0, 'price'), null, 'its price is known');
+  assert.equal(ui.ask(2, 'many'), null, 'nobody asks how many parts');
+  await ui.press('Save and send it');
+  assert.match(ui.review(), /Type how many first\./);
+  assert.equal(ui.buttons('Save without that line').length, 0, 'it has its price');
+  assert.equal(ui.of('zest_create').length, 0);
+  ui.type(hours, '2.5');
+  assert.equal(ui.words(ui.p.$('.zest-totals')), 'Total $193.00');
+  assert.equal(ui.words(ui.p.$('#zest-preview .zest-line-price')), '$150.00', 'the line counts along');
+  assert.ok(hours.isConnected, 'nothing is drawn over the box they are in');
+  ui.type(hours, '');
+  assert.equal(ui.words(ui.p.$('.zest-totals')), 'Total $103.00');
+  await ui.press('Save for later');
+  assert.equal(ui.of('zest_create').length, 0, 'an empty box is no answer');
+  ui.type(ui.ask(0, 'many'), '3');
+  ui.left(ui.ask(0, 'many'));
+  await ui.p.after(200);
+  await ui.press('Just one');
+  assert.equal(ui.ask(1, 'many'), null);
+  await ui.press('Save for later');
+  assert.deepEqual(JSON.parse(ui.of('zest_create')[0].estimate).line_items.map((l) => [l.description, l.quantity, l.unit_price, 'how_many' in l]), [['Labor (per hour)', 3, 60, false], ['Sand the floor (per sq ft)', 1, 3, false], ['Parts', 1, 40, false]]);
+});
+
+test('hours without a price ask what one hour costs, and the line counts along', async () => {
+  const ui = await reviewed(readAs([LINE('Labor (per hour)', 0, { quantity: 3 }), LINE('Labor (per day)', 0), LINE('Shelves', 0, { quantity: 2 }), LINE('Hang a door', 0)]));
+  for (const q of [/What does one hour cost\?/, /What does one day cost\?/, /What does one cost\?/, /What does it cost\?/]) { assert.match(ui.words(ui.at('zest-preview')), q); }
+  ui.type(ui.ask(0, 'price'), '65');
+  assert.deepEqual(ui.p.$$('#zest-preview .zest-line-price').slice(0, 2).map((x) => ui.words(x.firstChild)), ['$195.00', '\u2013']);
+  assert.ok(ui.ask(0, 'price').isConnected);
+});
+
+test('a small number at the end is the price with one tap, or when it is typed once more, and no part of the words then', async () => {
+  const ui = await reviewed(readAs([LINE('New bulb 8', 0), LINE('Room 12', 0)]), { zest_create: ok({ number: 'EST-0001', row_id: 3 }) });
+  await ui.press('It is $8.00');
+  ui.type(ui.ask(1, 'price'), '40');
+  ui.left(ui.ask(1, 'price'));
+  await ui.press('Save for later');
+  assert.deepEqual(JSON.parse(ui.of('zest_create')[0].estimate).line_items.map((l) => [l.description, l.unit_price]), [['New bulb', 8], ['Room 12', 40]], 'the number of a room stays');
+  const typed = await reviewed(readAs([LINE('New bulb 8', 0)]), { zest_create: ok({ number: 'EST-0001', row_id: 3 }) });
+  ui.type(typed.ask(0, 'price'), '8');
+  typed.ask(0, 'price').dispatchEvent(new typed.p.win.Event('change', { bubbles: true }));
+  await typed.press('Save for later');
+  assert.deepEqual(JSON.parse(typed.of('zest_create')[0].estimate).line_items.map((l) => [l.description, l.unit_price]), [['New bulb', 8]]);
+  assert.equal((await reviewed(readAs([LINE('Fix the gate', 0)]))).buttons('It is').length, 0);
 });
 
 test('a name and nothing else becomes the customer with one press, and the work is asked for', async () => {
@@ -147,6 +214,28 @@ test('a tax that was typed is put on every estimate with one press', async () =>
   assert.doesNotMatch(ui.review(), /not on it yet/);
 });
 
+test('"plus tax", and nobody said how much: it is asked for, and then put on', async () => {
+  const taxed = (f) => ok({ line_items: JSON.parse(f.estimate).line_items, warnings: [], tax: { rows: [{ label: 'Sales tax 7.5% on $200.00', amount: 15 }], total: 215 } });
+  const ui = await reviewed(readAs([LINE('Fix fence', 200)], { tax: { name: 'Sales tax', percent: 0 } }), { zest_lines_again: taxed }, { rest: { '/tax': { success: true, tax: {} } } });
+  assert.match(ui.review(), /You wrote "plus tax"\. How much is it, in percent\?/);
+  await ui.press('Put it on my estimates');
+  assert.deepEqual(ui.told, [], 'not without a number');
+  ui.type(ui.p.$('.zest-tax-much'), '7.5');
+  await ui.press('Put it on my estimates');
+  assert.deepEqual(ui.told, [['/tax', { name: 'Sales tax', percent: 7.5 }]]);
+  assert.match(ui.review(), /Total \$215\.00/);
+});
+
+test('a deposit that was typed stands under the total for as long as it stands in the notes; one of a thing needs no "1 x"', async () => {
+  const said = 'Deposit: $100, due when you approve this estimate. Balance due upon completion.', got = readAs([LINE('Fix fence', 200), LINE('Hang shelves', 45, { quantity: 2 })], { deposit: said });
+  got.data.estimate.notes = said;
+  const ui = await reviewed(got);
+  assert.match(ui.words(ui.p.$('.zest-totals')), /^Total \$290\.00Deposit: \$100, due when you approve this estimate\./);
+  assert.deepEqual(ui.p.$$('#zest-preview .zest-line-price').map(ui.words), ['$200.00', '$90.002 x $45.00']);
+  const none = await reviewed(readAs([LINE('Fix fence', 200)], { deposit: said }));
+  assert.equal(none.words(none.p.$('.zest-totals')), 'Total $200.00');
+});
+
 test('of what was left lying the newest stands above the box, and what became an estimate since does not', async () => {
   const card = (job, name, twin = '') => ({ job, status: 'done', name, items: 1, when: '', words: '', photos: 0, twin });
   const ui = open({ zest_readings: ok({ readings: [card(5, 'Riley'), card(4, 'Mike', 'EST-0002'), card(3, 'Pat'), card(2, 'Sam')] }) });
@@ -194,6 +283,125 @@ test('their very number fills in the rest, says so, and can be taken back; someb
   assert.match(ui.review(), /Somebody you wrote to before\?/);
 });
 
+test('a whole name that only one customer has is enough too, and it says where it is from', async () => {
+  let ui = await reviewed(readAs([LINE('Fix fence', 200)], { who: { name: 'Riley Reed' } }), { zest_people: ok({ people: [{ ...RILEY, sure: true }] }) });
+  await ui.p.after(20);
+  assert.equal(ui.who('phone').value, '701-555-0133');
+  assert.match(ui.review(), /Filled in from estimate #EST-0003\./);
+  ui = await reviewed(readAs([LINE('Fix fence', 200)], { who: { name: 'Riley Reed' } }), { zest_people: ok({ people: [{ ...RILEY, number: '', sure: true }] }) });
+  await ui.p.after(20);
+  assert.match(ui.review(), /Filled in from an earlier visit\./, 'somebody he was only at, and never wrote to');
+});
+
+/* ---- for somebody: a visit is over, or a customer was looked up */
+
+test('an estimate for somebody begins with them, and can be for somebody else', async () => {
+  const ui = open({ zest_parse: readAs([LINE('Fix fence', 200)]) });
+  await ui.p.after(10);
+  ui.p.win.ZESTNew.for_({ person: RILEY, what: 'Fix the fence' });
+  await ui.p.after(10);
+  assert.match(ui.words(ui.at('zest-pick')), /^For Riley Reed, 14 Elm St\. What will you do, and what does it cost\?Somebody else$/);
+  assert.equal(ui.at('zest-input').value, 'Fix the fence');
+  await ui.read('Fix fence 200');
+  assert.deepEqual([ui.who('name').value, ui.who('phone').value, ui.who('zip').value], ['Riley Reed', '701-555-0133', '58102']);
+  assert.ok(ui.buttons('Save and send it').length);
+  const other = open({ zest_parse: readAs([LINE('Fix fence', 200)]) });
+  await other.p.after(10);
+  other.p.win.ZESTNew.for_({ person: RILEY });
+  await other.p.after(10);
+  assert.equal(other.at('zest-input').placeholder, 'Like this: new latch $45', 'no name in the example: it stands above');
+  await other.press('Somebody else');
+  assert.notEqual(other.at('zest-input').placeholder, 'Like this: new latch $45');
+  await other.read('Fix fence 200');
+  assert.equal(other.who('name').value, '');
+});
+
+test('after the work it is the invoice that is written: it says so, the visit becomes its job, and the invoice opens by itself', async () => {
+  const billed = [], opened = [];
+  const ui = open({ zest_parse: readAs([LINE('Fixed the gate', 95)]), zest_push: ok({ row_id: 12, number: 'EST-0002', message: '' }), zest_create: ok({ row_id: 12, number: 'EST-0002', message: '' }) }, { globals: { ZJOBBook: { billed: async (job, est) => { billed.push([job, est]); } } } });
+  await ui.p.after(10);
+  ui.p.win.ZESTNew.for_({ person: RILEY, what: 'Fix the gate', billed: 7 });
+  await ui.p.after(10);
+  assert.match(ui.words(ui.at('zest-pick')), /^The invoice for Riley Reed, 14 Elm St\. What did you do, and what does it cost\?/);
+  await ui.read('Fixed the gate 95');
+  assert.match(ui.review(), /You see the invoice before it goes\./);
+  const show = ui.p.win.ZESTDash.openEstimate;
+  ui.p.win.ZESTDash.openEstimate = (id, number, more) => { opened.push([id, more.todo]); return show(id, number, more); };
+  await ui.press('Make the invoice');
+  await ui.p.after(40);
+  assert.deepEqual([billed, opened], [[[7, 12]], [[12, 'billnow']]]);
+});
+
+test('the page loads again while they type: the words come back, and for whom; once it is read it waits on the site, and not in the box as well', async () => {
+  const answers = { zest_parse: readAs([LINE('Fixed the gate', 95)]), zest_create: ok({ row_id: 12, number: 'EST-0002', message: '' }) };
+  const ui = open(answers);
+  await ui.p.after(10);
+  ui.p.win.ZESTNew.for_({ person: RILEY, billed: 7 });
+  ui.type(ui.at('zest-input'), 'Fixed the gate 95');
+  await ui.p.after(10);
+  const again = open(answers, { tab: { ...ui.tab } });
+  await again.p.after(10);
+  assert.equal(again.at('zest-input').value, 'Fixed the gate 95');
+  assert.match(again.words(again.at('zest-pick')), /^The invoice for Riley Reed, 14 Elm St/);
+  again.at('zest-parse').click();
+  await again.p.after(40);
+  const kept = JSON.parse(again.of('zest_reading_keep')[0].estimate);
+  assert.deepEqual([kept.customer.name, kept.customer.phone, kept.billed], ['Riley Reed', '701-555-0133', 7], 'the site has both at once');
+  assert.deepEqual(Object.keys(again.tab).filter((k) => k.startsWith('zest_draft')), []);
+
+  const card = { job: 9, status: 'done', name: 'Riley Reed', items: 1, words: 'x', photos: 0, when: '2:41 pm', mode: '', for: null, group: '', number: '', twin: '' };
+  const later = open({ zest_readings: ok({ readings: [card] }), zest_job_status: ok({ status: 'done', result: { estimate: kept, warnings: [], rejected: [] } }) }, { tab: again.tab });
+  await later.p.after(10);
+  assert.equal(later.at('zest-input').value, '');
+  later.p.win.ZESTNew.fresh(9);   // home said that it was begun
+  await later.p.after(40);
+  assert.equal(later.who('name').value, 'Riley Reed');
+  assert.ok(later.buttons('Make the invoice').length, 'and it is still the invoice');
+});
+
+test('whoever is named in the words is the customer: nothing of the one above the box goes with another name', async () => {
+  const ui = open({ zest_parse: readAs([LINE('Fix the door', 90)], { who: { name: 'Mike', phone: '701 555 0199' } }) });
+  await ui.p.after(10);
+  ui.p.win.ZESTNew.for_({ person: RILEY, billed: 7 });
+  await ui.read('fix the door 90, Mike 701 555 0199');
+  assert.deepEqual([ui.who('name').value, ui.who('phone').value, ui.who('street').value, ui.who('zip').value], ['Mike', '701 555 0199', '', '']);
+  assert.ok(ui.buttons('Save and send it').length, 'and it is no invoice for Riley\'s visit');
+  const same = open({ zest_parse: readAs([LINE('Fix the door', 90)], { who: { name: 'Riley' } }) });
+  await same.p.after(10);
+  same.p.win.ZESTNew.for_({ person: RILEY });
+  await same.read('fix the door 90, Riley');
+  assert.equal(same.who('street').value, '14 Elm St');
+});
+
+test('"New estimate" begins a new one: what is on the screen waits above, and nobody stands over an empty box', async () => {
+  const launch = (ui, options) => ui.p.doc.dispatchEvent(new ui.p.win.CustomEvent('zdz_app_launch', { detail: { appId: 'estimate-creator', options } }));
+  const ui = open({ zest_parse: readAs([LINE('Fix fence', 200)]) });
+  await ui.p.after(10);
+  launch(ui, { tab: 'new', person: RILEY });
+  await ui.p.after(50);
+  assert.match(ui.words(ui.at('zest-pick')), /Riley Reed/);
+  launch(ui, { tab: 'new' });
+  await ui.p.after(50);
+  assert.equal(ui.words(ui.at('zest-pick')), '');
+  await ui.read('Fix fence 200');
+  assert.ok(!ui.at('zest-preview').hidden);
+  launch(ui, { tab: 'new' });
+  await ui.p.after(50);
+  assert.deepEqual([ui.at('zest-preview').hidden, ui.at('zest-box').hidden, ui.at('zest-input').value], [true, false, '']);
+});
+
+test('a customer with a name stands on one line, and the work right under it: where it goes is asked when it goes', async () => {
+  const ui = await reviewed(readAs([LINE('Fix fence', 200)], { who: { name: 'Riley Reed', phone: '701-555-0133', street: '14 Elm St', city: 'Fargo', state: 'ND' } }));
+  const one = ui.p.$('.zest-who-one');
+  assert.ok(one && !one.open);
+  assert.equal(ui.words(one.querySelector('summary')), 'Riley Reed \u00b7 701-555-0133 \u00b7 14 Elm St \u00b7 Fargo, NDChange');
+  assert.ok(one.contains(ui.who('name')), 'the boxes are a press away');
+  const named = await reviewed(readAs([LINE('Fix fence', 200)], { who: { name: 'Riley Reed', street: '14 Elm St', city: 'Fargo' } }));
+  assert.equal(named.words(named.p.$('.zest-who-one summary')), 'Riley Reed \u00b7 14 Elm St \u00b7 FargoChange');
+  const nobody = await reviewed(readAs([LINE('Fix fence', 200)], { who: { phone: '701-555-0133' } }));
+  assert.ok(!nobody.p.$('.zest-who-one'), 'without a name the boxes stand open');
+});
+
 test('an address that was typed keeps its own town', async () => {
   const ui = await reviewed(readAs([LINE('Fix fence', 200)], { who: { name: 'Riley', street: '9 Hill Rd' } }), { zest_people: ok({ people: [RILEY] }) });
   await ui.p.after(20);
@@ -220,6 +428,38 @@ test('with nobody on it, it asks where it should go; a number is an answer, and 
   assert.equal(ui.of('zest_approve').length, 1);
   assert.equal(ui.p.$('.zest-text textarea').value, 'Hi,\nTotal: $200.00');
   assert.equal(ui.of('zest_texted').length, 0);
+});
+
+test('"Save and send it" reads an estimate once: what was approved is what stands there, so the text or the email comes up with the next answer', async () => {
+  for (const [more, preview, look] of [[{ tel: '701-555-0133' }, 'zest_text_preview', '.zest-text textarea'], [{ email: 'riley@example.com', needs_email: false }, 'zest_mail_preview', '.zest-letter']]) {
+    const ui = await reviewed(readAs([LINE('Fix fence', 200)]), {
+      zest_create: ok({ number: 'EST-0001', row_id: 3 }), zest_line_edits_load: [sheetOf(more)], zest_approve: ok({ message: 'Approved.', same: true }),
+      zest_text_preview: ok({ to: '701-555-0133', text: 'Hi,', paper: '/p', file: 'E.pdf' }), zest_mail_preview: ok({ to: 'riley@example.com', from: 'Jo', subject: 'Estimate', text: 'Hello,', file: 'E.pdf', paper: '/p' }),
+    });
+    await ui.press('Save and send it');
+    await ui.p.after(80);
+    assert.deepEqual([ui.of('zest_line_edits_load').length, ui.of('zest_approve').length, ui.of(preview).length], [1, 1, 1], preview);
+    assert.ok(ui.p.$(look), preview);
+  }
+});
+
+test('read again after a press, an estimate stays as it was until the answer is in: nothing jumps, and nothing of the old one can be pressed', async () => {
+  let give = null;
+  const ui = await reviewed(readAs([LINE('Fix fence', 200)]), {
+    zest_create: ok({ number: 'EST-0001', row_id: 3 }), zest_line_edits_load: [sheetOf(), () => new Promise((r) => { give = r; })], zest_sheet_email: ok({ message: 'Saved.' }),
+  });
+  await ui.press('Save and send it');
+  const was = ui.sheet();
+  ui.p.$$('.zest-needs-email input').pop().value = '701 555 0133';
+  await ui.press('Go on');
+  const body = ui.p.$('.zest-sheet-body');
+  assert.equal(ui.sheet(), was);
+  assert.deepEqual([body.getAttribute('aria-busy'), body.inert], ['true', true]);
+  give(sheetOf({ tel: '701-555-0133', needs_email: false, word: 'Ready' }));
+  await ui.p.after(30);
+  assert.deepEqual([body.getAttribute('aria-busy'), body.inert], [null, false]);
+  assert.match(ui.sheet(), /Ready/);
+  assert.doesNotMatch(ui.sheet(), /Where should it go/);
 });
 
 test('a text goes out of their own phone with the words as they stand, and is noted only when they say that it went', async () => {

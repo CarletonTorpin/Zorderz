@@ -415,6 +415,8 @@ final class ZDZ_Setup {
 			'whoTitle'   => __( 'Who is it from?', 'zorderz' ),
 			'whoSays'    => __( 'Your customer sees this at the top of the paper and in the email.', 'zorderz' ),
 			'name'       => __( 'Your business name', 'zorderz' ),
+			'me'         => __( 'Your first name', 'zorderz' ),
+			'meLike'     => __( 'Zorderz greets you by it', 'zorderz' ),
 			'nameLike'   => __( 'Oak Street Handyman', 'zorderz' ),
 			'phone'      => __( 'Phone', 'zorderz' ),
 			'email'      => __( 'Email for customers', 'zorderz' ),
@@ -521,7 +523,7 @@ final class ZDZ_Setup {
 		$logo = ZDZ_Business_Profile::logo( 'wide', 'light' );
 		$zone = (string) wp_timezone_string();
 		return self::answer( array(
-			'business' => array( 'name' => '' !== self::typed( 'identity.trading_name' ) ? self::typed( 'identity.trading_name' ) : self::from_site(), 'phone' => self::typed( 'contact.phone' ), 'email' => self::typed( 'contact.email' ) ),
+			'business' => array( 'me' => (string) ( wp_get_current_user()->first_name ?? '' ), 'name' => '' !== self::typed( 'identity.trading_name' ) ? self::typed( 'identity.trading_name' ) : self::from_site(), 'phone' => self::typed( 'contact.phone' ), 'email' => self::typed( 'contact.email' ) ),
 			'address'  => array(
 				'street'   => self::typed( 'contact.address.street' ),
 				'locality' => self::typed( 'contact.address.locality' ),
@@ -581,7 +583,10 @@ final class ZDZ_Setup {
 			return new WP_Error( 'zdz_setup_empty', __( 'Type what your business is called. Your own name is fine too.', 'zorderz' ), array( 'status' => 400, 'field' => 'name' ) );
 		}
 		$ok = self::put( $r, array( 'name' => 'identity.trading_name', 'phone' => 'contact.phone', 'email' => 'contact.email' ) );
-		return is_wp_error( $ok ) ? $ok : self::answer();
+		if ( ! is_wp_error( $ok ) && is_string( $r->get_param( 'me' ) ) ) {
+			self::call_me( (int) get_current_user_id(), $r->get_param( 'me' ) );
+		}
+		return is_wp_error( $ok ) ? $ok : self::answer( array( 'me' => (string) ( wp_get_current_user()->first_name ?? '' ), 'called' => (string) ZDZ_Business_Profile::name() ) );   // the page says it at once
 	}
 
 	public static function rest_address( WP_REST_Request $r ) {
@@ -668,7 +673,12 @@ final class ZDZ_Setup {
 
 	/** A picture for the paper and the sign-in page, kept in WordPress's own media library. */
 	public static function rest_logo( WP_REST_Request $r ) {
-		$f = $r->get_file_params()['logo'] ?? null;
+		$url = self::keep_logo( $r->get_file_params()['logo'] ?? null );
+		return is_wp_error( $url ) ? $url : self::answer( array( 'logo' => $url ) );
+	}
+
+	/** @param ?array $f as PHP has an uploaded file: { tmp_name, error } @return string|WP_Error its address */
+	private static function keep_logo( $f ) {
 		if ( ! is_array( $f ) || UPLOAD_ERR_OK !== (int) ( $f['error'] ?? 1 ) || ! current_user_can( 'upload_files' ) ) {
 			return new WP_Error( 'zdz_setup_logo', __( 'The picture did not arrive. It may be too large. Try a smaller one.', 'zorderz' ), array( 'status' => 400 ) );
 		}
@@ -701,6 +711,93 @@ final class ZDZ_Setup {
 			$set = array( 'wide' => array( 'dark' => $url ) );   // one from the Business Profile stands there, or a pale one that would be next
 		}
 		ZDZ_Business_Profile::set( array( 'brand' => array( 'logo' => $set ) ), 'setup' );
-		return self::answer( array( 'logo' => $url ) );
+		return $url;
+	}
+
+	/* ------------------------------------------------------------------ taken along, and brought in (ZDZ_Setup_File) */
+
+	/** The ways to pay, the tax, and the whole rows of the prices, as a setup file has them. */
+	public static function for_file(): array {
+		$items   = array();
+		$schemes = array();
+		$rows    = self::price_count() > 0 ? ZDZ_Item_Engine::stored() : array( 'items' => array(), 'schemes' => array() );
+		$by      = array_column( $rows['schemes'], null, 'id' );
+		foreach ( $rows['items'] as $item ) {
+			$s = $by[ (string) $item['pricing_scheme_id'] ] ?? null;
+			if ( $s && in_array( (string) $s['method'], array( 'per_unit', 'flat' ), true ) ) {
+				$items[]                         = $item;
+				$schemes[ (string) $s['id'] ]    = $s;
+			}
+		}
+		return array( 'ways' => self::ways(), 'tax' => class_exists( 'ZDZ_Business_Profile_Paper' ) ? array_values( (array) ZDZ_Business_Profile_Paper::rates() ) : array(), 'tables' => $items ? array( 'zdz_pricing_schemes' => array_values( $schemes ), 'zdz_items' => $items ) : new stdClass() );
+	}
+
+	/**
+	 * What a file brought (ZDZ_Setup_File::understand()), through the same doors as if somebody typed it here.
+	 *
+	 * @return string[] what was left out, in words
+	 */
+	public static function from_file( array $in, int $uid ): array {
+		$left = array();
+		foreach ( $in['fields'] as $k => $v ) {   // one by one: a phone that does not pass takes nothing else with it
+			$one = new WP_REST_Request( 'POST' );
+			$one->set_param( $k, $v );
+			$ok = self::put( $one, array( $k => ZDZ_Setup_File::FIELDS[ $k ] ) );
+			if ( is_wp_error( $ok ) ) {
+				$left[] = $v;
+			}
+		}
+		$r = new WP_REST_Request( 'POST' );
+		if ( $in['ways'] ) {
+			$r->set_param( 'ways', array_merge( self::ways(), $in['ways'] ) );
+			$r->set_param( 'due', $in['due'] );
+			self::rest_pay( $r );
+		} elseif ( null !== $in['due'] && null !== self::due() ) {
+			update_option( ZDZ_Setup_File::DUE, (string) $in['due'] );
+		}
+		if ( $in['tax'] && class_exists( 'ZDZ_Business_Profile_Paper' ) && ! ZDZ_Business_Profile_Paper::rates() ) {
+			$is = ZDZ_Business_Profile_Paper::check_rates( $in['tax'] );
+			if ( '' === $is['why'] && $is['rows'] ) {
+				ZDZ_Business_Profile::set( array( 'tax' => array( 'rates' => $is['rows'] ) ), 'setup' );
+			}
+		}
+		if ( '' !== $in['zone'] && ZDZ_Site_Clock::unset_yet() && '' !== ZDZ_Business_Profile::known_timezone( $in['zone'] ) ) {
+			ZDZ_Business_Profile::share_timezone( ZDZ_Business_Profile::known_timezone( $in['zone'] ) );
+		}
+		foreach ( $in['prices'] as $p ) {
+			$row = self::save_price( $p['name'], (float) $p['price'] );
+			if ( is_wp_error( $row ) ) {
+				$left[] = $p['name'];
+			}
+		}
+		if ( '' !== $in['first'] ) {
+			self::call_me( $uid, $in['first'] );
+		}
+		if ( '' !== $in['logo'] ) {
+			require_once ABSPATH . 'wp-admin/includes/file.php';
+			$tmp = wp_tempnam( 'zdz-logo' );
+			$raw = base64_decode( substr( $in['logo'], (int) strpos( $in['logo'], ',' ) + 1 ), true ); // phpcs:ignore WordPress.PHP.DiscouragedPHPFunctions -- a picture inside a text file; keep_logo() looks at what it is
+			if ( ! $tmp || false === $raw || strlen( $raw ) > ZDZ_Setup_File::LOGO || false === file_put_contents( $tmp, $raw ) || is_wp_error( self::keep_logo( array( 'tmp_name' => $tmp, 'error' => UPLOAD_ERR_OK, 'size' => strlen( $raw ) ) ) ) ) { // phpcs:ignore WordPress.WP.AlternativeFunctions -- a temporary file
+				$left[] = __( 'the logo', 'zorderz' );
+			}
+			if ( $tmp && is_file( $tmp ) ) {
+				wp_delete_file( $tmp );
+			}
+		}
+		return $left;
+	}
+
+	/** What Zorderz calls the person: their own first name, and on lists too while the account has only the name it signs in with. */
+	public static function call_me( int $uid, string $first ): void {
+		$first = mb_substr( trim( sanitize_text_field( $first ) ), 0, 60 );
+		$u     = get_userdata( $uid );
+		if ( ! $u || '' === $first || $first === (string) $u->first_name ) {
+			return;
+		}
+		$set = array( 'ID' => $uid, 'first_name' => $first );
+		if ( $u->display_name === $u->user_login || $u->display_name === (string) $u->first_name ) {
+			$set['display_name'] = $first;
+		}
+		wp_update_user( $set );
 	}
 }

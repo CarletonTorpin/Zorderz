@@ -708,10 +708,10 @@ class ZEST_Line_Edits {
 	 * $fields: the reference and the notes when they changed too (ZEST_Doc_Words). $reason: why, for the history. The caller
 	 * checked whose it is.
 	 *
-	 * @return array { summary, total }
+	 * @return array { summary, total, invoice: what became of the invoice that was made of it, where there is something to say }
 	 */
 	public static function store_here( array $row, array $doc, array $res, array $fields, int $uid, string $reason = '' ): array {
-		$notes = self::edited_by( (string) ( $fields['notes'] ?? ( $doc['notes'] ?? '' ) ), class_exists( 'ZEST_Salesperson' ) ? ZEST_Salesperson::initials_of( $uid ) : '', function_exists( 'wp_date' ) ? (string) wp_date( ( class_exists( 'ZDZ_Business_Profile' ) ? ZDZ_Business_Profile::date_format() : 'n/j/Y' ) ) : gmdate( ( class_exists( 'ZDZ_Business_Profile' ) ? ZDZ_Business_Profile::date_format() : 'n/j/Y' ) ) );
+		$notes = self::edited_by( (string) ( $fields['notes'] ?? ( $doc['notes'] ?? '' ) ), class_exists( 'ZEST_Salesperson' ) && ! ZEST_Sheet::alone() ? ZEST_Salesperson::initials_of( $uid ) : '', function_exists( 'wp_date' ) ? (string) wp_date( ( class_exists( 'ZDZ_Business_Profile' ) ? ZDZ_Business_Profile::date_format() : 'n/j/Y' ) ) : gmdate( ( class_exists( 'ZDZ_Business_Profile' ) ? ZDZ_Business_Profile::date_format() : 'n/j/Y' ) ) );
 		if ( class_exists( 'ZEST_Warranty_Note' ) ) {
 			$notes = ZEST_Warranty_Note::add( $notes, self::to_wire_lines( $res['lines'] ) );
 		}
@@ -739,7 +739,8 @@ class ZEST_Line_Edits {
 			zest_usage( 'estimate_edited', (int) $row['id'] );
 		}
 		ZEST_Crm_Keep::queue( $row );
-		return array( 'summary' => self::summary( $res['log'] ), 'total' => array_key_exists( 'tax_amount', $data ) ? ZEST_Doc_Renderer::row_total( $data + $row ) : self::total( $res['lines'] ) );
+		$bill = class_exists( 'ZEST_Own_Invoice' ) ? ZEST_Own_Invoice::follow( (int) $row['id'] ) : '';   // one person's invoice says what its estimate says
+		return ( '' !== $bill ? array( 'invoice' => $bill ) : array() ) + array( 'summary' => self::summary( $res['log'] ), 'total' => array_key_exists( 'tax_amount', $data ) ? ZEST_Doc_Renderer::row_total( $data + $row ) : self::total( $res['lines'] ) );
 	}
 
 	/**

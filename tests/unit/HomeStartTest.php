@@ -174,7 +174,68 @@ final class HomeStartTest extends TestCase {
 
 	public function test_an_app_that_breaks_does_not_take_home_with_it(): void {
 		$GLOBALS['zdz_test_filters'][ ZDZ_Home_Start::DAY ] = static function () { throw new RuntimeException( 'no table' ); };
-		$this->assertSame( array( 'visit' => null, 'later' => 0, 'tiles' => array(), 'notes' => array(), 'steps' => array() ), ZDZ_Home_Start::day( 5, self::NOW ) );
+		$this->assertSame( array( 'visit' => null, 'after' => array(), 'later' => 0, 'buttons' => array(), 'built' => array(), 'tiles' => array(), 'notes' => array(), 'steps' => array() ), ZDZ_Home_Start::day( 5, self::NOW ) );
+	}
+
+	/** A day with six visits, twelve lines, and the button of an app, as the apps hand it over. */
+	private static function full_day(): void {
+		$GLOBALS['zdz_test_options']['timezone_string'] = 'America/New_York';
+		$GLOBALS['zdz_test_filters'][ ZDZ_Home_Start::DAY ] = static function ( array $day ) {
+			foreach ( array( 1, 3, 5, 24, 48, 72 ) as $i => $h ) {
+				$day['visits'][] = array( 'key' => 'v' . $i, 'at' => self::NOW + $h * 3600, 'end' => self::NOW + $h * 3600 + 1800, 'name' => 3 === $i ? '' : 'Visit ' . $i, 'what' => 'Lamp', 'app' => 'jobs', 'open' => array( 'job' => $i ) );
+			}
+			foreach ( range( 1, 12 ) as $i ) {
+				$day['notes'][] = array( 'key' => 'n' . $i, 'text' => 'Line ' . $i, 'app' => 'jobs', 'open' => array(), 'order' => $i );
+			}
+			$day['buttons'] = array( array( 'label' => 'Book a visit', 'event' => 'zjob_book' ), array( 'label' => 'No event' ), 'broken', array( 'label' => 'B', 'event' => 'b' ), array( 'label' => 'C', 'event' => 'c' ) );
+			return $day;
+		};
+	}
+
+	public function test_one_person_sees_the_visits_after_the_next_one_in_a_line_each(): void {
+		self::full_day();
+		$db              = $GLOBALS['wpdb'] ?? null;
+		$GLOBALS['wpdb'] = new class() {   // a database with nothing in it: what was built so far is asked there
+			public $prefix = 'wp_';
+			public function prepare( $sql ) { return $sql; }
+			public function get_var() { return null; }
+			public function get_results() { return array(); }
+		};
+		ZDZ_Home_Start::choose( 'alone' );
+		$d               = ZDZ_Home_Start::day( 5, self::NOW );
+		$GLOBALS['wpdb'] = $db;
+		$this->assertSame( 'Visit 0', $d['visit']['name'] );
+		$this->assertSame( array( 'Visit 1', 'Visit 2', 'Lamp' ), array_column( $d['after'], 'name' ), 'what is done stands for a name that nobody gave' );
+		$this->assertSame( array( 'today', 'today', '' ), array_column( $d['after'], 'near' ) );
+		$this->assertSame( array( '', '', 'Mon, Dec 28' ), array_column( $d['after'], 'day' ) );
+		$this->assertSame( array( 'job' => 1 ), $d['after'][0]['open'] );
+		$this->assertSame( 0, $d['later'], 'those of today stand there: nobody counts them too' );
+		$this->assertCount( 8, $d['notes'] );
+		$this->assertSame( array( 'Book a visit', 'B' ), array_column( $d['buttons'], 'label' ), 'two at most, and each one does something' );
+	}
+
+	public function test_on_a_team_the_day_is_as_short_as_it_was(): void {
+		self::full_day();
+		ZDZ_Home_Start::choose( 'team' );
+		$d = ZDZ_Home_Start::day( 5, self::NOW );
+		$this->assertSame( array( array(), 2, 3, array() ), array( $d['after'], $d['later'], count( $d['notes'] ), $d['built'] ) );
+	}
+
+	public function test_what_an_app_does_is_said_in_plain_words_to_one_person_only(): void {
+		$plain = ( new ReflectionMethod( ZDZ_Home_Start::class, 'plain' ) )->invoke( null );
+		$this->assertSame( ZDZ_Home_Start::START, array_slice( array_keys( $plain ), 0, count( ZDZ_Home_Start::START ) ), 'the starting apps first, in their order' );
+		foreach ( $plain as $id => $says ) {
+			$this->assertMatchesRegularExpression( '/^[A-Z][^.]{8,90}\.(?: [A-Z][^.]{8,70}\.)?$/', $says, $id . ': one short sentence, or two' );
+			$this->assertDoesNotMatchRegularExpression( '/\b(?:supplier|inventory|CRM|team|crew|assign|token|module|dashboard)\b/i', $says, $id );
+		}
+		$apps = array();
+		foreach ( glob( dirname( __DIR__, 2 ) . '/zorderz-apps/apps/*', GLOB_ONLYDIR ) as $dir ) {
+			foreach ( array_merge( glob( $dir . '/*.php' ), glob( $dir . '/includes/*.php' ) ) as $f ) {
+				preg_match_all( "/['\"]([a-z0-9-]{3,40})['\"]/", (string) file_get_contents( $f ), $m );
+				$apps += array_fill_keys( $m[1], true );
+			}
+		}
+		$this->assertSame( array(), array_values( array_diff( array_keys( $plain ), array_keys( $apps ) ) ), 'every app that is named is there' );
 	}
 
 	/* ---------------------------------------------------------------- what the apps say */

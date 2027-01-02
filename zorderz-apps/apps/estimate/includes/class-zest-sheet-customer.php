@@ -16,6 +16,9 @@
  * nothing up: the estimate has it, and the answer says that the record there does not. When it does not answer at all, what was
  * corrected follows by itself (ZEST_Away_Client).
  *
+ * For somebody who works alone the customer of an estimate and of its job are one: what is put right here is right there too (action
+ * zest_customer_saved), and the other way round (action zjob_customer_changed).
+ *
  * @package Zorderz\Estimate
  */
 
@@ -42,6 +45,36 @@ final class ZEST_Sheet_Customer {
 	public static function init(): void {
 		add_action( 'wp_ajax_zest_sheet_email', array( __CLASS__, 'ajax_email' ) );
 		add_action( 'wp_ajax_zest_sheet_customer', array( __CLASS__, 'ajax_customer' ) );
+		add_action( 'zjob_customer_changed', array( __CLASS__, 'from_job' ), 10, 3 );
+	}
+
+	/** Action zjob_customer_changed: { name, phone, address } as they stand on the job now, only what changed there. */
+	public static function from_job( $estimate, $who = array(), $uid = 0 ): void {
+		$row = (int) $estimate > 0 && ZEST_Sheet::alone() ? ZEST_Access::row( (int) $estimate, (int) $uid ) : null;
+		$who = is_array( $who ) ? $who : array();
+		$in  = array_intersect_key( $who, array( 'name' => 1, 'phone' => 1 ) ) + ( isset( $who['address'] ) ? ZEST_Usual::address_parts( (string) $who['address'] ) : array() );
+		if ( $row && $in ) {
+			self::save( $row, (int) $uid, $in, true );
+		}
+	}
+
+	/** What changed, as a job has it: a name, a number, and an address on one line. */
+	private static function tell_job( int $id, array $diff, array $had ): void {
+		$now = $diff + $had;
+		$who = array();
+		if ( isset( $diff['name'] ) || isset( $diff['org'] ) ) {
+			$who['name'] = '' !== $now['name'] ? $now['name'] : $now['org'];
+		}
+		if ( isset( $diff['phone'] ) ) {
+			$who['phone'] = $now['phone'];
+		}
+		if ( array_intersect_key( $diff, array( 'street' => 1, 'city' => 1, 'state' => 1, 'zip' => 1 ) ) ) {
+			$who['address'] = implode( ', ', array_filter( array( $now['street'], $now['city'], trim( $now['state'] . ' ' . $now['zip'] ) ), 'strlen' ) );
+		}
+		if ( $who ) {
+			/** One person put the customer of an estimate right. @param int $id @param array $who { name, phone, address }, what changed */
+			do_action( 'zest_customer_saved', $id, $who );
+		}
 	}
 
 	/** The boxes as the row has them (gate codes cut), and their print. */
@@ -174,6 +207,12 @@ final class ZEST_Sheet_Customer {
 		foreach ( $inv > 0 && '' === $had['name'] . $had['org'] ? array_intersect_key( $diff, array( 'name' => 1, 'org' => 1 ) ) : array() as $k => $v ) {
 			$wpdb->update( ZEST_DB::invoices_table(), array( self::COLUMNS[ $k ][0] => $v ), array( 'id' => $inv, self::COLUMNS[ $k ][0] => '' ) );
 		}
+		if ( $inv > 0 && class_exists( 'ZEST_Own_Invoice' ) ) {
+			ZEST_Own_Invoice::follow( (int) $row['id'] );   // one person's invoice that is not paid yet has the customer as they are now
+		}
+		if ( ZEST_Sheet::alone() ) {
+			self::tell_job( (int) $row['id'], $diff, $had );
+		}
 		if ( '' !== $cid ) {
 			$there        = class_exists( 'ZEST_Away_Client' ) ? ZEST_Away_Client::save( $cid, $diff, $row, $uid ) : '';
 			$out['there'] = '' !== $there ? $there : ( ZEST_Billing_Doc::put_client( $cid, $fields ) ? 'saved' : 'not_saved' );
@@ -202,7 +241,7 @@ final class ZEST_Sheet_Customer {
 
 	public static function ajax_email(): void {
 		list( $uid, $row ) = ZEST_Access::load_owned( 'id', true );
-		$email = isset( $_POST['email'] ) ? sanitize_text_field( wp_unslash( $_POST['email'] ) ) : ''; // phpcs:ignore WordPress.Security.NonceVerification.Missing -- nonce verified in ZEST_Access::load_owned() above
+		$email = isset( $_POST['email'] ) ? ZEST_Any_Words::plain( sanitize_text_field( wp_unslash( $_POST['email'] ) ) ) : ''; // phpcs:ignore WordPress.Security.NonceVerification.Missing -- nonce verified in ZEST_Access::load_owned() above
 		if ( '' === trim( $email ) ) {
 			wp_send_json_error( array( 'code' => 'email', 'message' => __( 'Type the email address first.', 'zorderz' ) ) );
 		}
@@ -224,7 +263,7 @@ final class ZEST_Sheet_Customer {
 		$in = array();
 		foreach ( array_keys( self::COLUMNS ) as $k ) {
 			if ( isset( $_POST[ $k ] ) && is_string( $_POST[ $k ] ) ) { // phpcs:ignore WordPress.Security.NonceVerification.Missing -- nonce verified in ZEST_Access::load_owned() above
-				$in[ $k ] = sanitize_text_field( wp_unslash( $_POST[ $k ] ) ); // phpcs:ignore WordPress.Security.NonceVerification.Missing -- as above
+				$in[ $k ] = ZEST_Any_Words::plain( sanitize_text_field( wp_unslash( $_POST[ $k ] ) ) ); // phpcs:ignore WordPress.Security.NonceVerification.Missing -- as above
 			}
 		}
 		self::answer( self::save( $row, $uid, $in, self::sure() ) );

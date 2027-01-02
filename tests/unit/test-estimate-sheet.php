@@ -174,6 +174,7 @@ $fp = load( $id )->data['state']['fp'];
 $r  = est_site_post( 'zest_approve', array( 'id' => (string) $id, 'fp' => $fp ) );
 $s  = load( $id )->data['state'];
 ok( $r->ok && 'yes' === $s['approved'] && 'AA' === $s['approved_by'] && '' !== $s['approved_on'] && 'Approved, not sent' === $s['word'], 'approved: by whom and when', array( $r->data, $s ) );
+same( array( true, true, false ), array( $r->data['same'], $fp === $s['fp'], est_site_post( 'zest_approve', array( 'id' => (string) $id ) )->data['same'] ), '  and whether the copy on the screen is that very one' );
 $r = est_site_post( 'zest_send', array( 'id' => (string) $id ) );
 $s = load( $id )->data['state'];
 ok( $r->ok && 'Sent to morgan@example.com.' === $r->data['message'] && 'Sent' === $s['word'] && '' !== $s['sent_on'], 'sent: to whom, and when', array( $r->data, $s ) );

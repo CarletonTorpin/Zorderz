@@ -89,4 +89,23 @@ final class ColourNamesTest extends TestCase {
 		}
 		$this->assertSame( array(), $bad );
 	}
+
+	/** --sys-text-brand is the colour of words on a filled button, white as a rule: where nothing is filled, nobody sees them. */
+	public function test_the_words_of_a_filled_button_stand_on_something_filled(): void {
+		$bad  = array();
+		$seen = 0;
+		foreach ( self::files() as $path => $text ) {
+			if ( '.css' !== substr( $path, -4 ) ) { continue; }
+			preg_match_all( '/([^{}]+)\{([^{}]*)\}/', $text, $rules, PREG_SET_ORDER );
+			foreach ( $rules as $rule ) {
+				if ( ! preg_match( '/(?<![-a-z])color:\s*var\(\s*--sys-text-brand\s*[,)]/', $rule[2] ) ) { continue; }
+				$seen++;
+				if ( false === strpos( $rule[1], '::' ) && ( ! preg_match( '/(?<![-a-z])background(?:-color|-image)?:/', $rule[2] ) || preg_match( '/(?<![-a-z])background(?:-color)?:\s*(?:none|transparent)/', $rule[2] ) ) ) {
+					$bad[] = $path . ': ' . trim( (string) preg_replace( '/\s+/', ' ', $rule[1] ) );
+				}
+			}
+		}
+		$this->assertGreaterThan( 50, $seen );
+		$this->assertSame( array(), $bad );
+	}
 }

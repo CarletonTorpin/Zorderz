@@ -705,7 +705,7 @@ table.items tbody td.desc{text-align:left}
 			'tax'            => (float) ( $r['tax_amount'] ?? 0 ),
 			'shipping'       => (float) ( $r['shipping_amount'] ?? 0 ),
 			'amount_paid'    => (float) ( $r['amount_paid'] ?? 0 ),
-			'notes'          => (string) ( $r['notes'] ?? '' ),
+			'notes'          => class_exists( 'ZEST_Sheet' ) && ZEST_Sheet::alone() ? ZEST_Deposit_Limit::without( (string) ( $r['notes'] ?? '' ) ) : (string) ( $r['notes'] ?? '' ),   // "due when you approve this estimate" is over by then: what was paid stands on the invoice
 			'terms'          => $terms,
 		);
 	}

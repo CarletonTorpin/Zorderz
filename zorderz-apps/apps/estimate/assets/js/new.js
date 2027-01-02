@@ -40,6 +40,7 @@
 	var E = {};          // the elements of the panel
 	var shots = null;    // the photos chosen
 	var pick = null;     // the customer picked for what is typed: { id, name, place, withheld, mail, tel, c }
+	var whom = null;     // somebody Zorderz knows from a visit or an earlier estimate: { person, billed: the visit whose work is done }
 	var named = null;    // the estimate whose number stands in the box, as the server says it: { number, state, ... }
 	var flight = null;   // what is being read for this screen
 	var cur = null;      // what is reviewed
@@ -66,14 +67,31 @@
 
 	function draftKey() { return 'zest_draft_' + ( cfg().me || 0 ); }
 
-	/** The words stay when the page is loaded again; on this device, until the tab is closed. */
-	function draft() { try { if ( E.input.value ) { sessionStorage.setItem( draftKey(), E.input.value ); } else { sessionStorage.removeItem( draftKey() ); } } catch ( e ) { /* they stand in the box */ } }
+	/** The words stay when the page is loaded again, and whom they are for; on this device, until the tab is closed. */
+	function draft() {
+		try {
+			if ( E.input.value ) { sessionStorage.setItem( draftKey(), E.input.value ); } else { sessionStorage.removeItem( draftKey() ); }
+			if ( E.input.value && whom ) { sessionStorage.setItem( draftKey() + '_for', JSON.stringify( whom ) ); } else { sessionStorage.removeItem( draftKey() + '_for' ); }
+		} catch ( e ) { /* they stand in the box */ }
+	}
+	/** A phone that answered a call in between loads the page again: the words come back with their customer. */
+	function draftBack() {
+		try {
+			if ( ! E.input.value ) { E.input.value = sessionStorage.getItem( draftKey() ) || ''; }
+			var w = E.input.value && ! whom ? JSON.parse( sessionStorage.getItem( draftKey() + '_for' ) || 'null' ) : null;
+			if ( w && w.person && typeof w.person === 'object' ) { whom = { person: w.person, billed: parseInt( w.billed, 10 ) || 0 }; drawPick(); }
+		} catch ( e ) { /* an empty box */ }
+	}
+	function low( s ) { return String( s || '' ).trim().toLowerCase().replace( /\s+/g, ' ' ); }
+	/** Can these two be one customer? "Riley" and "Riley Reed" can, "Mike" and "Riley Reed" cannot. */
+	function one_( a, b ) { a = ' ' + low( a ) + ' '; b = ' ' + low( b ) + ' '; return ! a.trim() || ! b.trim() || a.indexOf( b ) !== -1 || b.indexOf( a ) !== -1; }
 
 	function emptyBox() {
 		E.input.value = '';
 		E.number.value = '';
 		named = null;
 		pick = null;
+		whom = null;
 		shots.clear();
 		draft();
 		drawPick();
@@ -90,7 +108,16 @@
 	function drawPick() {
 		wipe( E.pick );
 		var search = E.panel.querySelector( '.zest-client-search' );
-		if ( search ) { search.hidden = !! pick; }
+		if ( search ) { search.hidden = !! ( pick || whom ); }
+		E.like = E.like || E.input.placeholder || ' ';
+		if ( cfg().likeFor ) { E.input.placeholder = whom ? cfg().likeFor : E.like.trim(); }   // no example of a name where somebody is named
+		if ( whom ) {
+			var w = whom.person, line = K.h( 'div', 'zest-picked' ), who = [ w.name || w.phone, w.street ].filter( Boolean ).join( ', ' );
+			line.appendChild( K.h( 'span', '', whom.billed ? T( 'The invoice for %s. What did you do, and what does it cost?', who ) : T( 'For %s. What will you do, and what does it cost?', who ) ) );
+			line.appendChild( K.btn( T( 'Somebody else' ), 'zest-btn-secondary', function () { whom = null; draft(); drawPick(); E.input.focus(); } ) );
+			E.pick.appendChild( line );
+			return;
+		}
 		if ( ! pick ) { return; }
 		var row = K.h( 'div', 'zest-picked' );
 		row.appendChild( K.h( 'span', '', T( 'For %s', [ pick.name, pick.place ].filter( Boolean ).join( ', ' ) ) ) );
@@ -219,7 +246,7 @@
 	}
 
 	function begin( text, its ) {
-		var target = its && its.state === 'mine' ? its : null, f = flight = { key: window.ZESTReading.key(), words: E.input.value, target: target, ref: its && its.state === 'none' ? its.number : '', pick: pick, job: 0, since: Date.now() };
+		var target = its && its.state === 'mine' ? its : null, f = flight = { key: window.ZESTReading.key(), words: E.input.value, target: target, ref: its && its.state === 'none' ? its.number : '', pick: pick, whom: whom, job: 0, since: Date.now() };
 		var change = target && target.how === 'change', off = function () { return flight !== f; };
 		E.read.disabled = true;
 		say( T( 'Sending…' ) );
@@ -272,7 +299,7 @@
 		say( '' );
 		if ( cur ) { loadCards(); return; }
 		if ( res.preview ) { changed( f.job, res, f.target, f.words ); return; }
-		review( { job: f.job, res: res, words: f.words, target: f.target, ref: f.ref, pick: f.pick } );
+		review( { job: f.job, res: res, words: f.words, target: f.target, ref: f.ref, pick: f.pick, whom: f.whom } );
 	}
 
 	/** The box is free for the next one; what is being read goes on, and waits above. */
@@ -301,7 +328,7 @@
 
 	/** r: { job, res: the reader's answer, words: what stood in the box, target, ref, pick, card: its card, for one of several with photos } */
 	function review( r ) {
-		var est = Object.assign( {}, r.res.estimate ), c = cur = { job: r.job || 0, est: est, warnings: r.res.warnings || [], left: ( r.res.rejected || [] ).slice(), tax: r.res.tax || null, taxTyped: r.res.tax_typed || null, house: r.res.house || [], words: r.words, target: r.target || null, over: false,
+		var est = Object.assign( {}, r.res.estimate ), c = cur = { job: r.job || 0, est: est, warnings: r.res.warnings || [], left: ( r.res.rejected || [] ).slice(), tax: r.res.tax || null, taxTyped: r.res.tax_typed || null, deposit: r.res.deposit_typed || '', house: r.res.house || [], words: r.words, target: r.target || null, over: false,
 			pick: null, whose: '', editing: false, form: null, rev: 0, stale: false, lineSays: [], asked: '', busy: false, key: window.ZESTReading.key(), pending: null, s: {} };
 		est.line_items = ( est.line_items || [] ).slice();
 		est.customer = Object.assign( {}, est.customer && typeof est.customer === 'object' && ! Array.isArray( est.customer ) ? est.customer : {} );
@@ -309,6 +336,15 @@
 		if ( ! est.customer.email && est.customer_email ) { est.customer.email = est.customer_email; }
 		if ( ! est.customer.street && est.customer.address ) { est.customer.street = est.customer.address; }
 		if ( ! est.reference && r.ref ) { est.reference = r.ref; }
+		c.billed = parseInt( est.billed, 10 ) || 0;   // kept with the reading
+		delete est.billed;
+		if ( r.whom && one_( est.customer.name, r.whom.person.name ) ) {   // what the words say of the customer goes first; what is known fills the rest, and never the town of another street
+			var there = est.customer.street && r.whom.person.street && est.customer.street.toLowerCase() !== r.whom.person.street.toLowerCase();
+			[ 'name', 'email', 'phone', 'street', 'city', 'state', 'zip' ].forEach( function ( k ) { if ( ! est.customer[ k ] && r.whom.person[ k ] && ! ( there && [ 'city', 'state', 'zip' ].indexOf( k ) !== -1 ) ) { est.customer[ k ] = r.whom.person[ k ]; } } );
+			c.billed = r.whom.billed || 0;
+			keep( c, true );   // the site knows whom it is for, whatever becomes of this page
+		}
+		if ( easy() && c.job && r.words !== undefined ) { try { sessionStorage.removeItem( draftKey() ); sessionStorage.removeItem( draftKey() + '_for' ); } catch ( e ) { /* the box says it */ } }   // it waits on the site now, and not in the box as well
 		c.marks = est.line_items.map( function () { return {}; } );
 		if ( easy() ) { easy().mark( c ); }
 		if ( c.target && c.target.priced ) { c.over = true; }
@@ -336,7 +372,7 @@
 		if ( ! c.job ) { return Promise.resolve( true ); }
 		var go = function () {
 			c.dirty = false;
-			return K.post( 'zest_reading_keep', { job: c.job, estimate: out( c ) }, [ 'estimate' ], 20000 ).then( function ( res ) { if ( ! good( res ) ) { c.dirty = true; } return good( res ); } );
+			return K.post( 'zest_reading_keep', { job: c.job, estimate: Object.assign( out( c ), c.billed ? { billed: c.billed } : {} ) }, [ 'estimate' ], 20000 ).then( function ( res ) { if ( ! good( res ) ) { c.dirty = true; } return good( res ); } );
 		};
 		c.dirty = true;
 		if ( now ) { return go(); }
@@ -354,7 +390,11 @@
 	function aside() {
 		var c = cur;
 		if ( ! c || c.busy ) { return Promise.resolve( false ); }
-		var leave = function () { if ( cur === c ) { cur = null; compose(); } loadCards(); return true; };
+		var leave = function () {
+			if ( cur === c ) { cur = null; compose(); if ( easy() && c.words !== undefined && E.input.value === c.words ) { emptyBox(); } }   // it stands above the box now
+			loadCards();
+			return true;
+		};
 		if ( ! c.job ) {   // the site could not keep it: only this screen has it
 			return new Promise( function ( done ) {
 				var h = wipe( c.s.head );
@@ -403,7 +443,9 @@
 		}
 		// Whoever works alone needs a name, and an email or a phone number to send it to: the address is a press away, and the job asks for it.
 		var more = on( cfg().solo ) && ! c.pick && ! c.target ? K.h( 'details', 'zest-who-more' ) : null, rest = K.h( 'div', 'zest-who' );
-		var known = !! ( c.pick || c.target ), boxes = K.h( 'div', 'zest-who' + ( more ? ' is-short' : '' ) ), fold = known ? K.h( 'details', '' ) : null, sum = known ? fold.appendChild( K.h( 'summary', '' ) ) : null;
+		var known = !! ( c.pick || c.target ), whole = !! ( more && w.name );   // whole: one person sees on one line whom it is for, and the work and its price stand right under it. Where it goes is asked when it goes.
+		var boxes = K.h( 'div', 'zest-who' + ( more ? ' is-short' : '' ) ), fold = known || whole ? K.h( 'details', whole ? 'zest-who-one' : '' ) : null, head = fold ? fold.appendChild( K.h( 'summary', '' ) ) : null, sum = head ? head.appendChild( K.h( 'span', '' ) ) : null;
+		if ( whole ) { head.appendChild( K.h( 'span', 'zest-who-change', T( 'Change' ) ) ); }
 		function facts() {   // what is known of them, on one line
 			var held = c.pick && c.pick.withheld;
 			return [ c.pick ? '' : ( ( c.target && c.target.customer ) || w.name ), w.email || ( held && c.pick.mail ? T( 'email on file' ) : '' ), w.phone || ( held && c.pick.tel ? T( 'phone on file' ) : '' ), w.street, [ w.city, [ w.state, w.zip ].filter( Boolean ).join( ' ' ) ].filter( Boolean ).join( ', ' ) ].filter( Boolean ).join( ' \u00b7 ' ) || T( 'Email, phone, and address' );
@@ -437,9 +479,10 @@
 		}
 		if ( fold ) {
 			sum.textContent = facts();
-			fold.open = c.whoOpen === undefined ? ! ( w.email || ( c.pick && c.pick.withheld && c.pick.mail ) || ( c.target && c.target.priced !== undefined ) ) : c.whoOpen;   // nothing to write to them by: the boxes stand open
+			fold.open = whole ? !! c.whoOpen : c.whoOpen === undefined ? ! ( w.email || ( c.pick && c.pick.withheld && c.pick.mail ) || ( c.target && c.target.priced !== undefined ) ) : c.whoOpen;   // nothing to write to them by: the boxes stand open
 			fold.addEventListener( 'toggle', function () { c.whoOpen = fold.open; } );
 			fold.appendChild( boxes );
+			if ( more ) { fold.appendChild( more ); }
 			set.appendChild( fold );
 		} else { set.appendChild( boxes ); if ( more ) { set.appendChild( more ); } }
 		if ( c.pick && c.pick.withheld && ( c.pick.mail || c.pick.tel ) ) { set.appendChild( K.h( 'div', 'zest-note', T( 'What is on file is kept for their salesperson. The estimate still goes to them.' ) ) ); }
@@ -479,7 +522,8 @@
 
 	/** The place right under one of the customer's boxes: what stands there moves nothing that is being typed in. */
 	function under( c, box ) {
-		var at = c.s.who.querySelector( '[data-who="' + box + '"]' ), l = at && at.parentNode, n = c.s.who.querySelector( '.zest-who-found' ) || K.h( 'div', 'zest-who-found' );
+		var at = c.s.who.querySelector( '[data-who="' + box + '"]' ), l = at && at.parentNode, n = c.s.who.querySelector( '.zest-who-found' ) || K.h( 'div', 'zest-who-found' ), one = c.s.who.querySelector( '.zest-who-one' );
+		if ( one && ! one.open ) { l = one; }   // under the line that stands for the boxes
 		if ( l && l.nextSibling !== n ) { l.parentNode.insertBefore( n, l.nextSibling ); }
 		return n;
 	}
@@ -589,19 +633,19 @@
 			left.appendChild( nm );
 			if ( li.sub_description ) { left.appendChild( K.h( 'div', 'zest-line-meta', li.sub_description ) ); }
 			beside( left, li );
-			var priced = Number( li.unit_price ) || 0, ask = li.unit_price === null && sees(), n = K.h( 'div', 'zest-line-meta' ), old = m.qty !== undefined ? K.typed( String( m.qty ) ) : '';
-			if ( sees() ) { right.appendChild( K.h( 'div', '', ask ? '…' : ( priced ? K.money( sum( li ) ) : '\u2013' ) ) ); }
+			var priced = Number( li.unit_price ) || 0, ask = li.unit_price === null && sees(), n = K.h( 'div', 'zest-line-meta' ), old = m.qty !== undefined ? K.typed( String( m.qty ) ) : '', much = K.h( 'div', '', ask ? '…' : ( priced ? K.money( sum( li ) ) : '\u2013' ) );
+			if ( sees() ) { right.appendChild( much ); }
 			if ( m.qty !== undefined && old !== count( li ) ) { was( n, old, count( li ) ); } else { n.textContent = priced && sees() ? count( li ) : 'x ' + count( li ); }
 			if ( priced && sees() ) {
 				n.appendChild( document.createTextNode( ' x ' ) );
 				if ( Number( m.price ) && Number( m.price ) !== priced ) { was( n, K.money( Number( m.price ) || 0 ), K.money( priced ) ); } else { n.appendChild( document.createTextNode( K.money( priced ) ) ); }
 			}
-			right.appendChild( n );
+			if ( ! easy() || m.qty !== undefined || m.price !== undefined || count( li ) !== '1' ) { right.appendChild( n ); }   // one person does not need "1 x $120.00" under $120.00
 			row.appendChild( left );
 			row.appendChild( right );
 			if ( c.editing ) { row.appendChild( tools( c, li, i ) ); }
 			host.appendChild( row );
-			var asks = easy() && ! c.editing ? easy().row( c, i, { sum: function () { c.dirty = true; drawSum( c ); offerKeep( c ); }, again: function () { again( c ); }, lines: function () { drawLines( c ); drawSum( c ); }, who: function ( name ) { c.est.customer.name = name; drawWho( c ); drawLines( c ); find( c, true ); keep( c ); } } ) : null;
+			var asks = easy() && ! c.editing ? easy().row( c, i, { sum: function () { var now = c.est.line_items[ i ]; c.dirty = true; if ( now ) { much.textContent = Number( now.unit_price ) ? K.money( sum( now ) ) : '\u2013'; } drawSum( c ); offerKeep( c ); answered( c ); }, again: function () { again( c ); answered( c ); }, lines: function () { drawLines( c ); drawSum( c ); }, who: function ( name ) { c.est.customer.name = name; drawWho( c ); drawLines( c ); find( c, true ); keep( c ); } } ) : null;
 			if ( asks ) { host.appendChild( asks ); }
 			if ( c.form && c.form.i === i ) { host.appendChild( c.form.node ); }
 		} );
@@ -647,7 +691,7 @@
 		left.appendChild( K.h( 'div', 'zest-line-meta', T( 'Your business puts this on every estimate.' ) ) );
 		if ( c.editing && sees() && may( 'edit_quantity' ) && may( 'edit_pricing' ) ) { left.appendChild( K.h( 'div', 'zest-line-meta', T( 'For another price, add a line of your own with this name.' ) ) ); }
 		if ( sees() ) { right.appendChild( K.h( 'div', '', K.money( sum( li ) ) ) ); }
-		right.appendChild( K.h( 'div', 'zest-line-meta', sees() ? count( li ) + ' x ' + K.money( Number( li.unit_price ) || 0 ) : 'x ' + count( li ) ) );
+		if ( ! easy() || count( li ) !== '1' ) { right.appendChild( K.h( 'div', 'zest-line-meta', sees() ? count( li ) + ' x ' + K.money( Number( li.unit_price ) || 0 ) : 'x ' + count( li ) ) ); }
 		row.appendChild( left );
 		row.appendChild( right );
 		return row;
@@ -803,6 +847,7 @@
 			var box = K.h( 'div', 'zest-totals' );
 			( ( t && t.rows ) || [] ).forEach( function ( r ) { box.appendChild( K.h( 'div', '', r.label + ': ' + K.money( r.amount ) ) ); } );
 			box.appendChild( K.h( 'div', 'zest-row-name', T( 'Total %s', K.money( t && typeof t.total === 'number' ? t.total : Math.round( all * 100 ) / 100 ) ) ) );
+			if ( c.deposit && String( c.est.notes || '' ).indexOf( c.deposit ) !== -1 ) { box.appendChild( K.h( 'div', 'zest-line-meta', c.deposit ) ); }
 			host.appendChild( box );
 		}
 		if ( levy ) { host.appendChild( levy ); }
@@ -943,7 +988,7 @@
 	function drawActs( c ) {
 		var host = wipe( c.s.acts ), row = K.h( 'div', 'zest-action-row' ), foot = easy() ? wipe( c.s.go ) : host;   // one person's button stays in reach at the foot of the screen
 		if ( ! c.target ) { whose( host, c.whose, function ( id ) { c.whose = id; } ); }
-		c.go = K.btn( c.target ? T( 'Put it on #%s', c.target.number ) : ( on( cfg().billing ) ? T( 'Send to billing' ) : ( easy() ? T( 'Save and send it' ) : T( 'Save the estimate' ) ) ), 'zest-btn-primary', function () { c.sends = !! easy() && ! c.target; press( c, false ); } );
+		c.go = K.btn( c.target ? T( 'Put it on #%s', c.target.number ) : ( on( cfg().billing ) ? T( 'Send to billing' ) : ( easy() ? ( c.billed ? T( 'Make the invoice' ) : T( 'Save and send it' ) ) : T( 'Save the estimate' ) ) ), 'zest-btn-primary', function () { c.sends = !! easy() && ! c.target; press( c, false ); } );
 		c.go.id = 'zest-create';
 		c.later_ = easy() && ! c.target ? K.btn( T( 'Save for later' ), 'zest-btn-secondary', function () { c.sends = false; press( c, false ); } ) : null;
 		if ( window.ZDZSetup ) {
@@ -975,7 +1020,7 @@
 		c.say.setAttribute( 'role', 'status' );
 		foot.appendChild( c.say );
 		c.ways = foot.appendChild( K.h( 'div', '' ) );   // the ways on, when it was not saved
-		host.appendChild( K.h( 'div', 'zest-line-meta', easy() ? T( 'You see it once more before it goes.' ) : T( 'Nothing is sent to the customer before you approve it and send it.' ) ) );
+		host.appendChild( K.h( 'div', 'zest-line-meta', easy() ? ( c.billed ? T( 'You see the invoice before it goes.' ) : T( 'You see it once more before it goes.' ) ) : T( 'Nothing is sent to the customer before you approve it and send it.' ) ) );
 	}
 
 	/**
@@ -983,7 +1028,7 @@
 	 * its answer was lost: the reading is given to one press only, so nothing is made twice.
 	 */
 	function make( its, tried ) {
-		its.est = Object.assign( {}, its.est, { line_items: ( its.est.line_items || [] ).map( function ( li ) { li = Object.assign( {}, li ); [ 'own_price', 'said', 'maybe_name' ].forEach( function ( k ) { delete li[ k ]; } ); return li; } ) } );   // they say who typed what, for this screen only
+		its.est = Object.assign( {}, its.est, { line_items: ( its.est.line_items || [] ).map( function ( li ) { li = Object.assign( {}, li ); [ 'own_price', 'said', 'maybe_name', 'how_many' ].forEach( function ( k ) { delete li[ k ]; } ); return li; } ) } );   // they say who typed what, for this screen only
 		var n = tried || 0, data = its.target ? { id: its.target.id, estimate: its.est, job: its.job, over: its.over ? '1' : '' } : { estimate: its.est, job: its.job };
 		if ( its.target && its.target.bill ) { data.bill = its.target.bill; }
 		if ( ! its.target && its.whose ) { data.for_user = its.whose; }
@@ -1002,14 +1047,20 @@
 
 	function prices( c ) { return c.est.line_items.concat( c.house ).map( function ( li ) { return Number( li.unit_price ) || 0; } ).join( '|' ); }
 
+	/** What the button asked for is there: its words go, and so does "Save without that line", which would take a line off that has its price now. */
+	function answered( c ) {
+		if ( c.waited && ! easy().missing( c ) ) { c.waited = false; sayMake( c, '' ); }
+	}
+
 	function press( c, zero ) {
 		if ( cur !== c || c.busy ) { return; }
 		if ( c.form ) { sayMake( c, T( 'Finish the line you are changing first.' ), true ); return; }
 		var waits = easy() ? easy().missing( c ) : null;
 		if ( waits ) {
-			sayMake( c, waits.what === 'words' ? T( 'Say what it is for first.' ) : T( 'Type what it costs first.' ), true );
-			withoutPrice( c, [ { at: waits.i } ], true );
+			sayMake( c, waits.what === 'words' ? T( 'Say what it is for first.' ) : ( waits.what === 'many' ? T( 'Type how many first.' ) : T( 'Type what it costs first.' ) ), true );
+			if ( waits.what !== 'many' ) { withoutPrice( c, [ { at: waits.i } ], true ); }
 			if ( c.editing ) { c.editing = false; drawLines( c ); }
+			c.waited = true;
 			easy().to( c, waits );
 			return;
 		}
@@ -1072,6 +1123,13 @@
 		K.listsAgain();
 		loadCards();
 		if ( E.usual ) { window.ZESTEasy.usual( E.usual, E.input ); }   // it knows one more
+		if ( c.sends && c.billed && ! d.bill && ! bare ) {   // the work is done: the visit is this estimate's job, and the invoice is next
+			var J = window.ZJOBBook;
+			( J && J.billed ? J.billed( c.billed, d.row_id ) : Promise.resolve() ).then( function () {
+				window.ZESTDash.openEstimate( d.row_id, d.number, { said: said, todo: 'billnow' } );
+			} );
+			return;
+		}
 		if ( c.sends && ! d.bill && ! bare ) { window.ZESTDash.openEstimate( d.row_id, d.number, { said: [ said, d.note ].filter( Boolean ).join( ' ' ), bad: !! d.message, stay: true, press: 'next' } ); return; }
 		open();
 		function open() {
@@ -1213,7 +1271,7 @@
 			status: el( 'zest-status' ), said: el( 'zest-status-text' ), more: el( 'zest-more' ), asks: el( 'zest-asks' ), usual: el( 'zest-usual' ), view: el( 'zest-preview' ) };
 		E.read.setAttribute( 'data-words', E.read.textContent );
 		shots = window.ZESTPhotos.box( el( 'zest-shots' ), el( 'zest-file' ), K );
-		try { if ( ! input.value ) { input.value = sessionStorage.getItem( draftKey() ) || ''; } } catch ( e ) { /* an empty box */ }
+		draftBack();
 		input.addEventListener( 'input', draft );
 		E.read.addEventListener( 'click', function () { read(); } );
 		E.more.addEventListener( 'click', meanwhile );
@@ -1222,7 +1280,7 @@
 		/* another screen puts words in the box (a lead's customer): the box has to be there, and a review waits meanwhile */
 		root.addEventListener( 'zest_compose', function () {
 			if ( cur ) { aside(); }
-			pick = null;   // whoever was picked, and the number that stood there, belong to what was typed before
+			pick = whom = null;   // whoever was picked, and the number that stood there, belong to what was typed before
 			named = null;
 			E.number.value = '';
 			drawPick();
@@ -1236,8 +1294,41 @@
 	window.ZESTNew = {
 		/** A customer was found above the box: the estimate is for them. */
 		pick: function ( c, name ) { pick = picked( c, name ); drawPick(); E.input.focus(); },
+		/** o: { person, what, billed }: a visit is over, or somebody looked a customer up. What they typed before stays theirs: it is only for somebody now. */
+		for_: function ( o ) {
+			if ( cur ) { aside(); }
+			pick = named = null;
+			whom = { person: o.person || {}, billed: parseInt( o.billed, 10 ) || 0 };
+			E.number.value = '';
+			if ( o.what ) { E.input.value = o.what; }
+			draft();
+			compose();
+			drawPick();
+			drawNamed();
+			E.input.focus();
+		},
+		/**
+		 * "New estimate" was pressed: what is on the screen goes among those that wait, and nobody stands above an empty box. With the
+		 * number of a reading (home says that one was begun) that one opens. Only for one person: on a team the screen stays as it was left.
+		 */
+		fresh: function ( reading ) {
+			if ( ! easy() ) { return; }
+			if ( reading ) {
+				if ( cur && cur.job === reading ) { return; }
+				loadCards().then( function () { var r = cards.filter( function ( x ) { return x.job === reading && x.status === 'done'; } )[ 0 ]; if ( r ) { openCard( r, K.h( 'div' ) ); } } );
+				return;
+			}
+			if ( cur ) { aside(); }
+			if ( whom && ! E.input.value.trim() ) { whom = null; draft(); drawPick(); }
+		},
 		_: { mentioned: mentioned }
 	};
+	document.addEventListener( 'zdz_app_launch', function ( e ) {   // openApp( 'estimate-creator', { tab: 'new', person: { name, ... }, what, billed } )
+		var d = ( e && e.detail ) || {}, o = d.options || {};
+		if ( d.appId !== 'estimate-creator' ) { return; }
+		if ( o.person && typeof o.person === 'object' ) { setTimeout( function () { if ( boot() ) { window.ZESTNew.for_( o ); } }, 30 ); return; }
+		if ( o.tab === 'new' ) { setTimeout( function () { if ( boot() ) { window.ZESTNew.fresh( parseInt( o.reading, 10 ) || 0 ); } }, 30 ); }
+	} );
 
 	if ( ! boot() ) {
 		var tries = 0, iv = setInterval( function () { if ( boot() || ++tries > 40 ) { clearInterval( iv ); } }, 250 );

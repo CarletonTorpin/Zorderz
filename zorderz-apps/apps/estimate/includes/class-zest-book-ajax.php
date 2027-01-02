@@ -131,6 +131,12 @@ class ZEST_Book_Ajax {
 				$ours[] = $row;
 			}
 		}
+		foreach ( $rows && class_exists( 'ZEST_Sheet' ) && ZEST_Sheet::alone() ? ZEST_Own_Invoice::paid_of( array_column( $rows, 'id' ) ) : array() as $id ) {   // for one person the last word on it is the money
+			$k = array_search( $id, array_column( $rows, 'id' ), true );
+			if ( false !== $k && 'void' !== $rows[ $k ]['status'] ) {
+				$rows[ $k ]['word'] = __( 'Paid', 'zorderz' );
+			}
+		}
 		$billing = self::add_billing_rows( $rows, ZEST_Book::MAX_ROWS - $open, $money );
 		/**
 		 * The overview's rows, before they are sent (another part of this app adds what it knows of each estimate, such as
@@ -263,8 +269,8 @@ class ZEST_Book_Ajax {
 		$other = array(
 			'gone'     => __( 'Deleted in billing', 'zorderz' ),
 			'archived' => __( 'Archived', 'zorderz' ),
-			'declined' => __( 'Declined', 'zorderz' ),
-			'void'     => __( 'Void', 'zorderz' ),
+			'declined' => class_exists( 'ZEST_Sheet' ) && ZEST_Sheet::alone() ? __( 'Said no', 'zorderz' ) : __( 'Declined', 'zorderz' ),
+			'void'     => class_exists( 'ZEST_Sheet' ) && ZEST_Sheet::alone() ? __( 'Off the lists', 'zorderz' ) : __( 'Void', 'zorderz' ),
 			'imported' => __( 'Imported', 'zorderz' ),
 		);
 		if ( isset( $other[ $status ] ) ) {

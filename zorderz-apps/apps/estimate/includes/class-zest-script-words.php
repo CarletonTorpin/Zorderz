@@ -107,6 +107,10 @@ final class ZEST_Script_Words {
 			'Accepted' => __( 'Accepted', 'zorderz' ),
 			'Needs pricing' => __( 'Needs pricing', 'zorderz' ),
 			'Declined' => __( 'Declined', 'zorderz' ),
+			'Said yes' => __( 'Said yes', 'zorderz' ),
+			'Said no' => __( 'Said no', 'zorderz' ),
+			'Off the lists' => __( 'Off the lists', 'zorderz' ),
+			'Name or number' => __( 'Name or number', 'zorderz' ),
 			'Resting' => __( 'Resting', 'zorderz' ),
 			'All recent' => __( 'All recent', 'zorderz' ),
 			'No price' => __( 'No price', 'zorderz' ),
@@ -253,12 +257,20 @@ final class ZEST_Script_Words {
 			'Refresh' => __( 'Refresh', 'zorderz' ),
 			'Show' => __( 'Show', 'zorderz' ),
 			'Find a name, number, salesperson or place' => __( 'Find a name, number, salesperson or place', 'zorderz' ),
+			'No open estimates.' => __( 'No open estimates.', 'zorderz' ),
+			'New estimate' => __( 'New estimate', 'zorderz' ),
+			'No invoices yet. Once a job is done, "Make the invoice" puts it here.' => __( 'No invoices yet. Once a job is done, "Make the invoice" puts it here.', 'zorderz' ),
 			'No invoices yet.' => __( 'No invoices yet.', 'zorderz' ),
 			'The invoice list could not be read just now. Press Refresh. An invoice can still be opened by its number under Documents.' => __( 'The invoice list could not be read just now. Press Refresh. An invoice can still be opened by its number under Documents.', 'zorderz' ),
 			'This site keeps no copy of the billing system\'s invoices yet. The Chat app keeps one once it has read the billing system\'s history (Zorderz → Settings, Stored-data ledger). An invoice can be opened by its number under Documents.' => __( 'This site keeps no copy of the billing system\'s invoices yet. The Chat app keeps one once it has read the billing system\'s history (Zorderz → Settings, Stored-data ledger). An invoice can be opened by its number under Documents.', 'zorderz' ),
 			// New estimate.
 			/* translators: the words %s stands for are put in by the page */
 			'For %s' => __( 'For %s', 'zorderz' ),
+			/* translators: %s: a customer's name and street */
+			'For %s. What will you do, and what does it cost?' => __( 'For %s. What will you do, and what does it cost?', 'zorderz' ),
+			/* translators: %s: a customer's name and street */
+			'The invoice for %s. What did you do, and what does it cost?' => __( 'The invoice for %s. What did you do, and what does it cost?', 'zorderz' ),
+			'Somebody else' => __( 'Somebody else', 'zorderz' ),
 			'Change' => __( 'Change', 'zorderz' ),
 			'Read the change' => __( 'Read the change', 'zorderz' ),
 			'One that only your billing system has is changed under Documents. Read here, this becomes a new estimate with that number as its reference.' => __( 'One that only your billing system has is changed under Documents. Read here, this becomes a new estimate with that number as its reference.', 'zorderz' ),
@@ -415,20 +427,29 @@ final class ZEST_Script_Words {
 			// New estimate, for whoever works alone.
 			'It is the customer' => __( 'It is the customer', 'zorderz' ),
 			'Save and send it' => __( 'Save and send it', 'zorderz' ),
+			'Make the invoice' => __( 'Make the invoice', 'zorderz' ),
 			'Save for later' => __( 'Save for later', 'zorderz' ),
 			'You see it once more before it goes.' => __( 'You see it once more before it goes.', 'zorderz' ),
+			'You see the invoice before it goes.' => __( 'You see the invoice before it goes.', 'zorderz' ),
 			'Say what it is for first.' => __( 'Say what it is for first.', 'zorderz' ),
 			'Type what it costs first.' => __( 'Type what it costs first.', 'zorderz' ),
+			'Type how many first.' => __( 'Type how many first.', 'zorderz' ),
 			'Check it, then send it.' => __( 'Check it, then send it.', 'zorderz' ),
 			'What you do most' => __( 'What you do most', 'zorderz' ),
 			'What is it for?' => __( 'What is it for?', 'zorderz' ),
 			'Fix the fence' => __( 'Fix the fence', 'zorderz' ),
 			'What does one cost?' => __( 'What does one cost?', 'zorderz' ),
+			'What does one hour cost?' => __( 'What does one hour cost?', 'zorderz' ),
+			'What does one day cost?' => __( 'What does one day cost?', 'zorderz' ),
 			'What does it cost?' => __( 'What does it cost?', 'zorderz' ),
+			/* translators: %s: hours, square feet */
+			'How many %s?' => __( 'How many %s?', 'zorderz' ),
+			'Just one' => __( 'Just one', 'zorderz' ),
 			/* translators: the words %s stands for are put in by the page */
 			'%s is the customer' => __( '%s is the customer', 'zorderz' ),
 			/* translators: the words %s stands for are put in by the page */
 			'Filled in from estimate #%s.' => __( 'Filled in from estimate #%s.', 'zorderz' ),
+			'Filled in from an earlier visit.' => __( 'Filled in from an earlier visit.', 'zorderz' ),
 			'Undo' => __( 'Undo', 'zorderz' ),
 			'Somebody you wrote to before?' => __( 'Somebody you wrote to before?', 'zorderz' ),
 			/* translators: what %1$s, %2$s and so on stand for is put in by the page */
@@ -436,7 +457,12 @@ final class ZEST_Script_Words {
 			/* translators: what %1$s, %2$s and so on stand for is put in by the page */
 			'%1$s (%2$s) is not on it yet.' => __( '%1$s (%2$s) is not on it yet.', 'zorderz' ),
 			'Put it on my estimates' => __( 'Put it on my estimates', 'zorderz' ),
+			'You wrote "plus tax". How much is it, in percent?' => __( 'You wrote "plus tax". How much is it, in percent?', 'zorderz' ),
+			'How much is the tax, in percent?' => __( 'How much is the tax, in percent?', 'zorderz' ),
+			'Type a number like 8 or 8.25.' => __( 'Type a number like 8 or 8.25.', 'zorderz' ),
 			'That did not save. Try again.' => __( 'That did not save. Try again.', 'zorderz' ),
+			/* translators: %s: an amount of money, the number at the end of what was typed ("new bulb 8") */
+			'It is %s' => __( 'It is %s', 'zorderz' ),
 			'It is included' => __( 'It is included', 'zorderz' ),
 			'Included' => __( 'Included', 'zorderz' ),
 			'1 more is waiting' => __( '1 more is waiting', 'zorderz' ),

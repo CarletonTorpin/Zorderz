@@ -130,7 +130,7 @@
 				b.push( '<button type="button" class="zest-fu-link" data-fu-act="reopen">Reopen</button>' );
 			} else {
 				if ( can && ! S.meta.alone ) { b.push( '<button type="button" class="zest-fu-link" data-fu-act="send">' + ( f ? 'Send again' : 'Re-send to salesperson' ) + '</button>' ); }
-				b.push( '<button type="button" class="zest-fu-link" data-fu-act="answer">' + ( f ? 'Record an answer' : 'Record a follow-up' ) + '</button>' );
+				if ( f || ! S.meta.solo ) { b.push( '<button type="button" class="zest-fu-link" data-fu-act="answer">' + ( f ? 'Record an answer' : 'Record a follow-up' ) + '</button>' ); }   // whoever works alone is told on their home screen whom to ask again
 			}
 		} else if ( f && f.declined ) {
 			b.push( '<button type="button" class="zest-fu-link" data-fu-act="reopen">Reopen</button>' );

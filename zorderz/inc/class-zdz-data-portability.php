@@ -549,8 +549,8 @@ class ZDZ_Data_Portability {
 				$v                  = $w;
 			}
 		}
-		// A locked value inside a longer text (a JSON cell, a pasted line).
-		if ( strcspn( $v, " \t\n\"'{<" ) !== strlen( $v ) && preg_match( '/[A-Za-z0-9+\/]{24}/', $v ) ) {
+		// A locked value inside a longer text (a JSON cell, a pasted line). JSON writes its slashes as "\/", and they can stand close together.
+		if ( strcspn( $v, " \t\n\"'{<" ) !== strlen( $v ) && preg_match( '/(?:[A-Za-z0-9+_-]|\\\\?\/){24}/', $v ) ) {
 			$w = preg_replace_callback(
 				'/(?<![A-Za-z0-9+\/=_-])(?:(?:v1[so]?|c1[so]|zdzk1:[0-9a-f]{8}):)?(?:[A-Za-z0-9+_-]|\\\\?\/){24,}={0,2}/',
 				static function ( $m ) {

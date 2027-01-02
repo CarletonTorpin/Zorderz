@@ -298,6 +298,17 @@
 .zsch-w-field input:focus, .zsch-w-field select:focus, .zsch-w-field textarea:focus { outline: none; border-color: var(--zsch-accent); }
 .zsch-w-field input:disabled, .zsch-w-field select:disabled, .zsch-w-field textarea:disabled { opacity: .6; }
 .zsch-w-field-row { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; }
+/* One person: time of their own needs no calendar to choose, nobody to add, and nothing to sync. */
+.zsch-w-modal.is-one .zsch-w-office { display: none; }
+.zsch-w-filters.is-one { display: none !important; }
+.zsch-w-pane.is-one > :not(#zsch-days-off) { display: none; }
+.zsch-w-pane.is-one.is-active { max-width: 560px; }
+.zsch-off-go { margin: 14px 0 0; min-height: 48px; }
+.zsch-w-pane.is-one .zsch-w-hint { margin: 10px 0 12px; font-size: 14px; }
+.zsch-off-h { margin: 22px 0 8px; font-size: 14px; font-weight: 700; color: var(--zsch-text); }
+.zsch-off-row { display: flex; align-items: center; justify-content: space-between; gap: 12px; padding: 8px 0; border-top: 1px solid var(--zsch-border); font-size: 15px; color: var(--zsch-text); }
+.zsch-off-row .zsch-w-btn { min-height: 44px; }
+.zsch-w-celloff { order: -1; margin-right: auto; font-size: 11px; font-weight: 700; color: var(--zsch-muted); }
 .zsch-w-check { display: inline-flex; align-items: center; gap: 8px; font-size: 13px; color: var(--zsch-text); font-weight: 600; }
 .zsch-w-sync-note { font-size: 12px; color: var(--zsch-link); margin: 0; }
 
@@ -362,6 +373,14 @@ button.zsch-w-person:hover:not(:disabled) { border-color: var(--zsch-accent); }
 	.zsch-w-evt { font-size: 10.5px; }
 	.zsch-w-period { min-width: auto; }
 	.zsch-w-field-row { grid-template-columns: 1fr; }
+	/* One person, on a phone: a dot for each visit, as a phone's own calendar has it. A press anywhere on the day opens its list. */
+	.zsch-w-pane.is-dots .zsch-w-cellhd { justify-content: center; flex-wrap: wrap; gap: 2px 4px; }
+	.zsch-w-pane.is-dots .zsch-w-cellnum { font-size: 15px; }
+	.zsch-w-pane.is-dots .zsch-w-cellevts { flex-direction: row; flex-wrap: wrap; justify-content: center; align-content: flex-start; gap: 4px; }
+	.zsch-w-pane.is-dots .zsch-w-evt { width: auto; min-width: 0; height: 8px; min-height: 0; padding: 0; border: 0; background: none; font-size: 0; gap: 0; pointer-events: none; }
+	.zsch-w-pane.is-dots .zsch-w-more { display: none; }
+	.zsch-w-pane.is-dots .zsch-w-celloff { order: 1; margin: 0; width: 100%; text-align: center; }
+	.zsch-w-pane.is-one .zsch-w-field-row { grid-template-columns: 1fr 1fr; }
 	.zsch-w-hdr { gap: 8px; }
 }
 

@@ -45,6 +45,14 @@ class ZEST_Sealed {
 		add_filter( 'zdz_sealed_may_open', array( __CLASS__, 'may_open' ), 10, 3 );
 		add_filter( 'zdz_register_capabilities', array( __CLASS__, 'guard_verbs' ), 1000 );
 		add_filter( 'zdz_sealed_scan_sources', array( __CLASS__, 'scan_sources' ), 20 );
+		add_filter( 'zest_codes_of', array( __CLASS__, 'codes_of' ), 10, 3 );
+	}
+
+	/** zest_codes_of: what is kept with this estimate, for the job that came from it. */
+	public static function codes_of( $rows, $estimate = 0, $uid = 0 ): array {
+		global $wpdb;
+		$row = (int) $estimate > 0 && class_exists( 'ZEST_DB' ) ? $wpdb->get_row( $wpdb->prepare( 'SELECT id, seal_hold, billing_doc_id FROM ' . ZEST_DB::estimates_table() . ' WHERE id = %d', (int) $estimate ), ARRAY_A ) : null; // phpcs:ignore WordPress.DB.DirectDatabaseQuery, WordPress.DB.PreparedSQL.NotPrepared -- the app's own table
+		return is_array( $row ) ? array_merge( (array) $rows, self::for_row( $row, (int) $uid ) ) : (array) $rows;
 	}
 
 	/** zdz_sealed_scan_sources: where an older code may still stand in this app's words (ZDZ_Sealed_Scan). */

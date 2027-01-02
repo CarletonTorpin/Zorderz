@@ -303,11 +303,51 @@ final class ZEST_Deposit_Limit {
 		return self::short_sentence( $pretax ) . ' ' . self::balance();
 	}
 
+	/**
+	 * The sentence for a deposit that was typed with a new estimate (ZEST_Typed_Sums): { amount } or { percent } of $pretax (cents; 0: not
+	 * known yet). Where the place is known and has a limit, it asks for no more than that, and cut is what they had typed.
+	 *
+	 * @return array{ sentence:string, cut:string }
+	 */
+	public static function typed( array $deposit, int $pretax, string $region ): array {
+		$cents = isset( $deposit['percent'] ) ? (int) round( $pretax * (float) $deposit['percent'] / 100 ) : (int) round( (float) ( $deposit['amount'] ?? 0 ) * 100 );
+		$asks  = $cents > 0 ? self::money( $cents ) : rtrim( rtrim( number_format( (float) ( $deposit['percent'] ?? 0 ), 2, '.', '' ), '0' ), '.' ) . '%';
+		$cut   = '';
+		if ( '' !== $region && $pretax > 0 && $cents > 0 ) {
+			self::set( self::for_region( $region ) );
+			$most = self::limit_cents( $pretax );
+			if ( null !== $most && $cents > $most && self::cap_cents( $pretax ) > 0 ) {
+				$cut  = $asks;
+				$asks = self::money( self::cap_cents( $pretax ) );
+			}
+		}
+		return array( 'sentence' => str_replace( '{amount}', $asks, self::template() ) . ' ' . self::balance(), 'cut' => $cut );
+	}
+
+	/** That limit as a sentence for whoever works alone; $region: where the work is, and whether its law says so or the business itself. Call it behind typed(). */
+	public static function at_most( string $region ): string {
+		return sprintf( self::law_rules( $region )
+			/* translators: %s: a limit, "$1,000 or 10% of the price, whichever is less" */
+			? __( 'Where this work is, a deposit may be at most %s.', 'zorderz' )
+			/* translators: %s: a limit, "10% of the price" */
+			: __( 'By your own rule, a deposit is at most %s.', 'zorderz' ), self::describe() );
+	}
+
 	/** The app's own sentence as a pattern: group 1 is its amount, for figure_cents(). */
 	public static function own_re(): string {
 		$parts = explode( '{amount}', self::template(), 2 );
 		$fig   = '(\$(?:\d{1,3}(?:,\d{3})+|\d+)(?:\.\d{2})?' . ( class_exists( 'ZDZ_Money_Text' ) ? '|' . ZDZ_Money_Text::written() : '' ) . ')';
 		return '/' . preg_quote( $parts[0], '/' ) . $fig . preg_quote( $parts[1] ?? '', '/' ) . '(?:[ \t]+' . preg_quote( self::balance(), '/' ) . ')?/';
+	}
+
+	/** What a document's notes ask before the work, in the app's own sentence: an amount of money, or 0. */
+	public static function asked( string $notes ): float {
+		return preg_match( self::own_re(), $notes, $m ) ? self::figure_cents( $m[1] ) / 100 : 0.0;
+	}
+
+	/** The notes without that sentence. */
+	public static function without( string $notes ): string {
+		return trim( (string) preg_replace( self::own_re(), '', $notes ) );
 	}
 
 	/** An amount as the app's own sentence states it ("$1,234.50", "€1.234,50"), in cents. */

@@ -23,6 +23,8 @@ final class ZEST_Own_Text {
 
 	/** Lines of work in one text; the rest is counted. */
 	const MOST = 8;
+	/** A note for the customer goes along up to this length. */
+	const NOTE = 240;
 
 	public static function init(): void {
 		add_action( 'wp_ajax_zest_text_preview', array( __CLASS__, 'ajax_preview' ) );
@@ -40,31 +42,28 @@ final class ZEST_Own_Text {
 		return strlen( (string) preg_replace( '/\D/', '', $tel ) ) >= 7 ? $tel : '';
 	}
 
-	/** "Mike" of "Mike Alvarez"; a business's whole name ("Oak Street School") stays as it is. PURE. */
-	public static function first_name( string $name ): string {
-		$name = trim( (string) preg_replace( '/\s+/u', ' ', $name ) );
-		return preg_match( '/\A(\p{L}[\p{L}\x{27}\x{2019}\-]+) \p{L}[\p{L}\x{27}\x{2019}.\-]*\z/u', $name, $m ) ? $m[1] : $name;
-	}
-
 	/** What the business is called, once it was said; a site's first name ("My Website") is nobody's. */
 	private static function business(): string {
 		return class_exists( 'ZDZ_Setup' ) && ZDZ_Setup::named() && class_exists( 'ZDZ_Business_Profile' ) ? trim( (string) ZDZ_Business_Profile::name() ) : '';
 	}
 
-	/** "2 x Shelves $90.00" for each line that costs something, or is worth saying. */
+	/** "2 x Shelves $90.00" for each line that costs something, or is worth saying. What comes off stands last, however many there are: the sum has to be right. */
 	private static function lines( array $items ): array {
 		$out = array();
+		$off = array();
 		foreach ( ZEST_Doc_Renderer::normalize_items( $items ) as $li ) {
-			if ( 'item' !== ( $li['kind'] ?? '' ) ) {
-				continue;
-			}
+			$kind = (string) ( $li['kind'] ?? '' );
 			$qty  = (float) ( $li['qty'] ?? 1 );
 			$sum  = (float) ( $li['line_total'] ?? 0 );
 			$name = trim( (string) preg_replace( '/\s+/u', ' ', (string) ( $li['description'] ?? '' ) ) );
-			if ( '' === $name ) {
+			if ( 'discount' === $kind && abs( $sum ) > 0.004 ) {
+				$off[] = ( '' !== $name ? $name : ZEST_Paper_Words::say( 'discount' ) ) . ': ' . self::less( $sum );
+			}
+			if ( '' === $name || 'item' !== $kind ) {
 				continue;
 			}
-			$out[] = ( 1.0 !== $qty ? ( class_exists( 'ZDZ_Business_Profile' ) ? ZDZ_Business_Profile::number( $qty, floor( $qty ) === $qty ? 0 : 2 ) : (string) $qty ) . ' x ' : '' ) . $name . ( abs( $sum ) > 0.004 ? ': ' . ZEST_Doc_Renderer::amount( $sum )
+			$much  = ZEST_Typed_Sums::measured( $name, $qty );   // "Labor (3 hours)"
+			$out[] = ( '' === $much && 1.0 !== $qty ? ( class_exists( 'ZDZ_Business_Profile' ) ? ZDZ_Business_Profile::number( $qty, floor( $qty ) === $qty ? 0 : 2 ) : (string) $qty ) . ' x ' : '' ) . ( '' !== $much ? $much : $name ) . ( abs( $sum ) > 0.004 ? ': ' . ZEST_Doc_Renderer::amount( $sum )
 				/* translators: small word behind a line that costs nothing extra */
 				: ( __( 'Included', 'zorderz' ) === (string) ( $li['sub'] ?? '' ) ? ' (' . __( 'included', 'zorderz' ) . ')' : '' ) );
 		}
@@ -74,21 +73,36 @@ final class ZEST_Own_Text {
 			/* translators: %d: how many lines are not listed */
 			$out[] = sprintf( __( 'and %d more', 'zorderz' ), $more );
 		}
+		return array_merge( $out, $off );
+	}
+
+	/** An amount with a minus that every phone has. */
+	private static function less( float $sum ): string {
+		return str_replace( "\u{2212}", '-', ZEST_Doc_Renderer::amount( $sum ) );
+	}
+
+	/** What stands between the lines and the total, by the names it has on the paper: a discount on all of it, tax, and shipping. */
+	private static function between( array $doc ): array {
+		$t   = ZEST_Doc_Renderer::compute_totals( ZEST_Doc_Renderer::normalize_items( (array) $doc['items'] ), $doc['discount_type'], $doc['discount_value'], $doc['tax'], $doc['shipping'] );
+		$out = array();
+		foreach ( array( array( (string) $t['discount_label'], -(float) $t['discount_amount'] ), array( ZEST_Paper_Words::say( 'tax' ), (float) $t['tax'] ), array( ZEST_Paper_Words::say( 'shipping' ), (float) $t['shipping'] ) ) as list( $what, $sum ) ) {
+			if ( abs( $sum ) > 0.004 ) {
+				$out[] = $what . ': ' . self::less( $sum );
+			}
+		}
 		return $out;
 	}
 
-	/** What stands between the lines and the total, where they are not the same: a tax that is added. */
-	private static function tax( array $doc, float $total ): array {
-		$sum = array_sum( array_map( static function ( $li ) { return (float) ( $li['line_total'] ?? 0 ); }, ZEST_Doc_Renderer::normalize_items( (array) $doc['items'] ) ) );
-		$tax = round( $total - $sum, 2 );
-		/* translators: %s: an amount of money */
-		return (float) ( $doc['tax'] ?? 0 ) > 0 && $tax > 0.004 ? array( sprintf( __( 'Tax: %s', 'zorderz' ), ZEST_Doc_Renderer::amount( $tax ) ) ) : array();
-	}
-
 	private static function hello( string $name ): string {
-		$name = self::first_name( $name );
+		$name = ZEST_Greeting::name( $name );
 		/* translators: %s: a customer's first name */
 		return '' !== $name ? sprintf( __( 'Hi %s,', 'zorderz' ), $name ) : __( 'Hi,', 'zorderz' );
+	}
+
+	/** Did it go out a day ago or earlier? $sent as it is kept (UTC). */
+	private static function before( string $sent ): bool {
+		$at = '' !== $sent ? strtotime( $sent . ' UTC' ) : false;
+		return $at && time() - $at >= DAY_IN_SECONDS;
 	}
 
 	public static function estimate( array $row ): string {
@@ -96,14 +110,22 @@ final class ZEST_Own_Text {
 		$work = self::lines( (array) $doc['items'] );
 		$from = self::business();
 		$all  = ZEST_Doc_Renderer::row_total( $row );
+		if ( self::before( (string) ( $row['sent_at'] ?? '' ) ) ) {   // they have it for a day or more: it is a question, and the estimate once more under it
+			/* translators: %s: the business's name */
+			$open = '' !== $from ? sprintf( __( 'did you have a chance to look at your estimate from %s?', 'zorderz' ), $from ) : __( 'did you have a chance to look at your estimate?', 'zorderz' );
+		} else {
+			/* translators: %s: the business's name */
+			$open = '' !== $from ? sprintf( __( 'here is your estimate from %s.', 'zorderz' ), $from ) : __( 'here is your estimate.', 'zorderz' );
+		}
+		$note = trim( (string) preg_replace( '/\s+/u', ' ', ZEST_Accept_Record::kept_inside( (string) ( $doc['notes'] ?? '' ) ) ) );   // "Deposit: $100.00 before the work begins": it stands on the paper, and a text has no paper
 		return implode( "\n", array_merge(
-			array( self::hello( (string) ( $row['customer_name'] ?? '' ) ) . ' ' . ( '' !== $from
-				/* translators: %s: the business's name */
-				? sprintf( __( 'here is your estimate from %s.', 'zorderz' ), $from ) : __( 'here is your estimate.', 'zorderz' ) ) ),
+			array( self::hello( (string) ( $row['customer_name'] ?? '' ) ) . ' ' . $open ),
 			$work,
-			self::tax( $doc, $all ),
+			self::between( $doc ),
 			/* translators: %s: an amount of money */
-			array( sprintf( __( 'Total: %s', 'zorderz' ), ZEST_Doc_Renderer::amount( $all ) ), __( 'Reply YES to go ahead, or ask me anything.', 'zorderz' ) )
+			array( sprintf( __( 'Total: %s', 'zorderz' ), ZEST_Doc_Renderer::amount( $all ) ) ),
+			'' !== $note && mb_strlen( $note ) <= self::NOTE ? array( $note ) : array(),
+			array( __( 'Reply YES to go ahead, or ask me anything.', 'zorderz' ) )
 		) );
 	}
 
@@ -113,19 +135,34 @@ final class ZEST_Own_Text {
 		$from = self::business();
 		$ways = ZEST_Doc_Renderer::pay_names();
 		$no   = (string) $inv['invoice_number'];
-		$say  = array( self::hello( (string) ( $inv['customer_name'] ?? '' ) ?: (string) ( $est['customer_name'] ?? '' ) ) . ' ' . ( '' !== $from
+		$due  = substr( (string) ( $inv['due_date'] ?? '' ), 0, 10 );
+		$late = $owed > 0 && '' !== $due && $due < ZEST_Book::today() && self::before( (string) ( $inv['sent_at'] ?? '' ) );
+		$say  = array( self::hello( (string) ( $inv['customer_name'] ?? '' ) ?: (string) ( $est['customer_name'] ?? '' ) ) . ' ' . ( $late ? ( '' !== $from
+			/* translators: 1: an invoice's number, 2: the business's name */
+			? sprintf( __( 'a friendly reminder of invoice #%1$s from %2$s.', 'zorderz' ), $no, $from )
+			/* translators: %s: an invoice's number */
+			: sprintf( __( 'a friendly reminder of invoice #%s.', 'zorderz' ), $no ) ) : ( '' !== $from
 			/* translators: 1: an invoice's number, 2: the business's name */
 			? sprintf( __( 'here is invoice #%1$s from %2$s.', 'zorderz' ), $no, $from )
 			/* translators: %s: an invoice's number */
-			: sprintf( __( 'here is invoice #%s.', 'zorderz' ), $no ) ) );
-		$say  = array_merge( $say, self::lines( (array) $doc['items'] ), self::tax( $doc, (float) $inv['total_amount'] ) );
+			: sprintf( __( 'here is invoice #%s.', 'zorderz' ), $no ) ) ) );
+		$say  = array_merge( $say, self::lines( (array) $doc['items'] ), self::between( $doc ) );
+		$paid = round( (float) ( $inv['amount_paid'] ?? 0 ), 2 );
+		if ( $paid > 0 ) {   // what is left is not the sum of the lines any more
+			/* translators: %s: an amount of money */
+			$say[] = sprintf( __( 'Total: %s', 'zorderz' ), ZEST_Doc_Renderer::amount( (float) $inv['total_amount'] ) );
+			if ( $owed > 0 ) {
+				/* translators: %s: an amount of money */
+				$say[] = sprintf( __( 'Paid: %s', 'zorderz' ), ZEST_Doc_Renderer::amount( $paid ) );
+			}
+		}
 		if ( $owed <= 0 ) {
 			$say[] = __( 'It is paid in full. Thank you.', 'zorderz' );
 			return implode( "\n", $say );
 		}
 		$say[] = '' !== $doc['due_date']
 			/* translators: 1: an amount of money, 2: a day */
-			? sprintf( __( '%1$s is due by %2$s.', 'zorderz' ), ZEST_Doc_Renderer::amount( $owed ), $doc['due_date'] )
+			? sprintf( $late ? __( '%1$s was due on %2$s.', 'zorderz' ) : __( '%1$s is due by %2$s.', 'zorderz' ), ZEST_Doc_Renderer::amount( $owed ), $doc['due_date'] )
 			/* translators: %s: an amount of money */
 			: sprintf( __( '%s is due.', 'zorderz' ), ZEST_Doc_Renderer::amount( $owed ) );
 		if ( $ways ) {
@@ -193,6 +230,6 @@ final class ZEST_Own_Text {
 		}
 		ZEST_Approve::went( $row );
 		/* translators: %s: a phone number */
-		wp_send_json_success( array( 'message' => sprintf( __( 'Noted: it went to %s by text. Press Mark accepted when they say yes.', 'zorderz' ), $tel ) ) );
+		wp_send_json_success( array( 'message' => sprintf( __( 'Noted: it went to %s by text. Press "They said yes" when they do.', 'zorderz' ), $tel ) ) );
 	}
 }

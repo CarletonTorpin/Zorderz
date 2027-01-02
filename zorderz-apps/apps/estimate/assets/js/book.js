@@ -109,13 +109,17 @@
 		[ 'open', T( 'Open' ) ], [ 'follow', T( 'Follow up' ) ], [ 'accepted', T( 'Accepted' ) ], [ 'stub', T( 'Needs pricing' ) ],
 		[ 'declined', T( 'Declined' ) ], [ 'resting', T( 'Resting' ) ], [ 'apart', T( 'Not in billing' ) ], [ 'recent', T( 'All recent' ) ]
 	];
+	/** Whoever works alone has the open ones under Open: here is everything, and what became of it. */
+	var ONE = [ [ 'recent', T( 'All' ) ], [ 'accepted', T( 'Said yes' ) ], [ 'declined', T( 'Said no' ) ] ], OFF = [ 'void', T( 'Off the lists' ) ];
+	function one() { return !! cfg().solo; }
 
 	/** An open estimate whose follow-up rhythm has it off the open list for now. */
 	function rests( r ) { return ! r.is_stub && !! ( r.follow && r.follow.line && ! r.follow.on_list ); }
 
 	function inGroup( r, g ) {
+		if ( one() && ( g === 'void' || r.status === 'void' ) ) { return g === 'void' && r.status === 'void'; }   // what one person took off is counted nowhere else, and can be put back from there
 		if ( g === 'recent' ) { return !! r.recent; }
-		if ( g === 'accepted' ) { return !! r.recent && Number( r.st ) === 5 && ! r.declined && ! r.older; }
+		if ( g === 'accepted' ) { return !! r.recent && ( Number( r.st ) === 5 || ( one() && Number( r.st ) === 6 ) ) && ! r.declined && ! r.older; }   // one person's "Said yes" keeps those that have their invoice
 		if ( ! r.open ) { return g === 'declined' && !! r.declined && ! r.older; }
 		if ( r.declined ) { return g === 'declined'; }
 		if ( r.apart ) { return g === 'apart'; }
@@ -125,6 +129,7 @@
 	}
 	/** The counts there are: the rhythm's own while it is on, and "Not in billing" while there is one (or it is the one shown: $on). */
 	function estimateGroups( rows, on ) {
+		if ( one() ) { return on === 'void' || rows.some( function ( r ) { return r.status === 'void'; } ) ? ONE.concat( [ OFF ] ) : ONE; }
 		var rhythm = rows.some( function ( r ) { return !! r.follow; } ), apart = on === 'apart' || rows.some( function ( r ) { return inGroup( r, 'apart' ); } );
 		return GROUPS.filter( function ( g ) { return g[ 0 ] === 'apart' ? apart : rhythm || ( g[ 0 ] !== 'follow' && g[ 0 ] !== 'resting' ); } );
 	}
@@ -138,7 +143,7 @@
 			+ '<div class="zest-bk-main"><div class="zest-row-name">' + esc( r.customer || T( 'Estimate' ) ) + '</div>' + facts( r )
 			+ '<div class="zest-row-sub">' + esc( r.number ? '#' + r.number : T( 'no number yet' ) ) + ( r.when ? ' &middot; ' + esc( r.when ) : '' ) + ( own ? '' : ' &middot; ' + H( 'made in billing' ) ) + ( r.older ? ' &middot; ' + H( 'an earlier version' ) : '' ) + '</div></div>'
 			+ '<div class="zest-bk-right">' + amount + ( r.word ? '<span class="zest-badge">' + esc( r.word ) + '</span>' : '' ) + '</div></div>'
-			+ ( own && ! r.older ? '<div class="zest-fu-strip" data-fu-id="' + esc( r.id ) + '"></div>' : '' ) + '</div>';
+			+ ( own && ! r.older && ! ( one() && r.status === 'void' ) ? '<div class="zest-fu-strip" data-fu-id="' + esc( r.id ) + '"></div>' : '' ) + '</div>';
 	}
 
 	/** What the figure of the open ones leaves out, so that it explains itself. Of the whole list: not while the box narrows it. */
@@ -157,6 +162,7 @@
 		var list = pool.filter( function ( r ) { return inGroup( r, group ) && ! r.older; } ), n = list.length, line = '';
 		var total = list.reduce( function ( t, r ) { return t + ( Number( r.total ) || 0 ); }, 0 );
 		var worth = d.prices && n ? ' &middot; ' + esc( money( total ) ) : '';
+		if ( one() ) { return '<strong>' + estimatesOf( n ) + '</strong>' + findWords( find ) + worth; }
 		if ( group === 'open' ) {
 			var seen = list.filter( function ( r ) { return Number( r.st ) === 3; } ).length, unsent = list.filter( function ( r ) { return Number( r.st ) === 1; } ).length;
 			var rest = pool.filter( function ( r ) { return inGroup( r, 'resting' ); } ).length, extra = [];
@@ -174,7 +180,7 @@
 		} else if ( group === 'recent' ) {
 			line = '<strong>' + ( String( find || '' ).trim() ? estimatesOf( n ) : H( 'The %s most recent', n ) ) + '</strong>' + findWords( find ) + ', ' + H( 'any status, everyone\'s' );
 		} else {
-			line = '<strong>' + estimatesOf( n ) + '</strong> ' + H( 'under %s', nameOf( GROUPS, group ) ) + findWords( find );
+			line = '<strong>' + estimatesOf( n ) + '</strong> ' + H( 'under %s', nameOf( one() ? ONE : GROUPS, group ) ) + findWords( find );
 		}
 		if ( d.more && group !== 'accepted' && group !== 'recent' ) { line += sub( [ H( 'Counted from the newest open estimates. Older ones are not listed.' ) ] ); }
 		return line;
@@ -232,10 +238,10 @@
 	}
 	function invoiceHtml( r ) {
 		var total = Number( r.total ) || 0, paid = Number( r.paid ) || 0, pay = payWords( r );
-		var words = { paid: T( 'Paid' ), deposit: T( 'Deposit paid' ), part: T( 'Part paid' ), unpaid: r.seen ? T( 'Viewed' ) : T( 'Sent' ), draft: T( 'Draft' ) };
+		var words = { paid: T( 'Paid' ), deposit: T( 'Deposit paid' ), part: T( 'Part paid' ), unpaid: r.unsent ? T( 'Not sent yet' ) : r.seen ? T( 'Viewed' ) : T( 'Sent' ), draft: T( 'Draft' ) };
 		var pct = r.state === 'paid' ? 100 : ( total > 0 && r.state !== 'draft' ? Math.max( 0, Math.min( 100, Math.round( paid / total * 100 ) ) ) : 0 );
 		return '<div class="zest-fu-card zest-bk-item" data-state="' + esc( r.state ) + '">'
-			+ '<div class="zest-row zest-bk-row" data-inv="' + esc( r.id ) + '" data-number="' + esc( r.number ) + '" role="button" tabindex="0">'
+			+ '<div class="zest-row zest-bk-row" data-inv="' + esc( r.id ) + '"' + ( r.of ? ' data-of="' + esc( r.of ) + '"' : '' ) + ' data-number="' + esc( r.number ) + '" role="button" tabindex="0">'
 			+ '<div class="zest-bk-main"><div class="zest-row-name">' + esc( r.customer || T( 'Invoice' ) ) + '</div>'
 			+ facts( { sp_code: r.sp, area: r.area, main_item: r.item, more_items: r.more } )
 			+ '<div class="zest-row-sub">' + esc( r.number ? '#' + r.number : T( 'no number yet' ) ) + ( r.issued_text ? ' &middot; ' + esc( r.issued_text ) : '' ) + '</div>'
@@ -389,6 +395,11 @@
 				if ( typeof window.openApp === 'function' ) { window.ZESTDeskOpen = { id: inv.slice( 4 ), kind: 'invoice' }; window.openApp( 'document-desk' ); }
 				return;
 			}
+			var of = parseInt( el.getAttribute( 'data-of' ), 10 ) || 0;
+			if ( own && of && cfg().solo && window.ZESTDash ) {   // one person: what was paid, a reminder, and the paper are all on its estimate
+				window.ZESTDash.openEstimate( of, '', { closed: function () { load( true ); } } );
+				return;
+			}
 			if ( own ) {
 				if ( cfg().invoiceView ) { window.open( cfg().invoiceView + own[ 1 ], '_blank', 'noopener' ); }
 				return;
@@ -404,8 +415,8 @@
 
 	var estimates = makeList( {
 		action: 'zest_book_estimates',
-		start: 'open',
-		hint: T( 'Find a name, number, salesperson or place' ),
+		start: one() ? 'recent' : 'open',
+		hint: one() ? T( 'Name or number' ) : T( 'Find a name, number, salesperson or place' ),
 		defs: function ( rows, pool, on ) { return estimateGroups( rows, on ); },
 		has: inGroup,
 		match: estimateMatches,
@@ -421,9 +432,10 @@
 		action: 'zest_book_invoices',
 		start: 'owed',
 		alert: 'overdue',
-		hint: T( 'Find a name, number, salesperson or place' ),
+		hint: one() ? T( 'Name or number' ) : T( 'Find a name, number, salesperson or place' ),
 		// "Deposit paid" and "Part paid" are there only while something is (a business with no deposit limit has no deposits)
 		defs: function ( rows, pool, on ) {
+			if ( one() ) { return VIEWS.filter( function ( v ) { return [ 'owed', 'overdue', 'paid', 'all' ].indexOf( v[ 0 ] ) !== -1; } ); }
 			return VIEWS.filter( function ( v ) { return ( v[ 0 ] !== 'part' && v[ 0 ] !== 'deposit' ) || v[ 0 ] === on || pool.some( function ( r ) { return inView( r, v[ 0 ] ); } ); } );
 		},
 		has: inView,
@@ -432,6 +444,7 @@
 		summary: function ( d, pool, view, find ) { return invoiceSummary( d, pool, find ); },
 		foot: function ( d, list, view, stale ) { return invoiceFoot( d, stale ); },
 		empty: function ( d ) {
+			if ( d.ready && one() && ! ( d.rows || [] ).length ) { return T( 'No invoices yet. Once a job is done, "Make the invoice" puts it here.' ); }
 			if ( d.ready ) { return ( d.rows || [] ).length ? '' : T( 'No invoices yet.' ) + ( deskWords( d ) ? ' ' + deskWords( d ) : '' ); }
 			return d.why === 'read_failed'
 				? T( 'The invoice list could not be read just now. Press Refresh. An invoice can still be opened by its number under Documents.' )

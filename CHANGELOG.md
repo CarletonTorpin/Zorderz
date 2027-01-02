@@ -17,6 +17,142 @@ small services a business runs in its own Cloudflare account.
 
 ## [Unreleased]
 
+## [2.6.0] - 2027-01-02
+
+A whole working day for somebody who works alone ("Just me"). A customer calls and is booked, **Start** and **Finish** lead to the next
+step, and whoever has not answered or paid is named. Each question comes at the moment it is useful, with its reason, and nothing has to
+be filled in ahead. What they set up goes along in one file, out of a copy they only tried and into their own site. A team's screens stay
+as they are; what is new for everybody is that each press is heard, also on a slow line. No table changes. Install the theme first, then
+the apps; the Charts hub changed only in its number.
+
+### Added
+
+For one person ("Just me"):
+
+- **Book a visit**, beside **New estimate** on home. Type a name, or paste the customer's whole message, a letter, a form from a website, or
+  a voice mail that the phone wrote down: the number, the address, and what it is about go where they belong. Customers they know come up
+  after two letters. A time that is taken, a day off, and time they kept for themselves are asked about first. Then **Tell Riley?** opens Messages with the day, the time, and the address in it. "Gate code 4821"
+  is kept locked with the visit, and **Show gate code** on the job has it when they stand in front of the gate.
+- **Another day, or not at all.** **Change** on a visit shows all of it: who, when, how long, the phone number, the address, and what it is
+  about. What is put right there is right on the estimate, the invoice, and the calendar too, and the other way round. Where the time
+  changed, the customer can be told. A visit that is cancelled leaves the calendar, and the words for the customer are ready.
+- **Told by email** where there is no number to text: the day, another day, and a visit that is off.
+- **Stop for today**, for work that takes more than one day. The hours stop, **When do you go on?** books the next day, and the customer
+  reads "I will be back on Tuesday, January 5 at 9:00 am."
+- **"What comes next?"** when a visit is finished: **Write the estimate**, **Make the invoice**, **Book another visit**, or **Nothing
+  more**. The customer and the work go along. Work from an estimate goes on to its invoice, and **Add something first** is for what was done
+  beside it. Whoever is called away right then finds the question on home.
+- **Nothing that was begun is lost.** An estimate or an invoice that was read and not saved stands on home (*You began an estimate for Riley
+  Reed*) and opens where they left it, with its customer, also when the phone loaded the page again in between.
+- **They said yes.** One press on a sent estimate records it, asks **When do you go?**, books the day, and offers to tell the customer.
+  **They said no** is one press too, and **Open it again** takes it back.
+- **Who has not answered, and who has not paid.** Home names a customer who has an estimate for three days and said nothing, one whose
+  invoice is past its day, and one whose invoice was made and never sent. One press opens the words, and they send them themselves.
+- **Customers nobody typed in.** Everybody they wrote to or were at, with their visits, estimates, and invoices, what came in, and what is
+  owed. The search on home finds them, and **Call**, **Text**, and **Directions** are a press away.
+- **Hours that keep themselves.** The first **Start** asks once: *Keep track of your hours?* With a yes, **Start** and **Finish** write
+  the time down, and each job knows how long it took. A forgotten **Finish** is one question, on home or behind the next **Start**: *When
+  did you finish?* **The job is done** and **Not done yet** answer it for the job as well, and the hours of the jobs since then are kept.
+- **An estimate said in one breath.** "Riley Reed 14 Elm St Fargo fix sink 90 replace 2 faucets 180 each half down", as somebody says it to
+  a phone, becomes the customer with the address, two jobs with their prices, and a deposit. "200 for the gate and 60 for the latch", "the
+  gate is 200, the latch will be 60", "fix gate 200 and 45 for parts", "3 hours at 65", "300 sq ft at 2.50", "hang 3 doors at 85",
+  "2 yards of gravel 45 a yard", "labor 65 an hour, about 3 hours", "outlets 3 at 40", "tree trimming 220 flat", "two hundred dollars",
+  "200 labor 50 parts", "discount 20", and "10% off" are read too. A year, a size, and how many there are stay words, and a place behind
+  the price ("mount the TV 120 over the fireplace") goes with its work. "A couple of shelves 60 each", "an hour and a half at 60", "2.5k",
+  and "about 200" are numbers, too. What is not sure is asked.
+- **Leave out the prices.** "3 shelves, hang a door, Riley Reed 701 555 0133" is two jobs and a customer, and each line asks what it costs.
+  "Labor 3 hours" asks *What does one hour cost?* The line and the total count along while the number is typed.
+- **Zorderz knows their prices the next time.** What stood on an estimate is remembered, and nobody has to say it in the same words: "3 hours
+  labor", "hang a door", and "fix the fence" find *Labor (per hour)*, *Hang doors*, and *Fix fence* with their prices. "Mow lawn trim hedge
+  Mike" is two things and a customer. What says more than the list does, like "mow lawn and edge", is other work, and its price is asked for.
+  Another price than the list has is used for this one, and *This is my price from now on* is a tick away.
+- **"How many hours?"** "Labor 60 an hour" has its price, and nobody said for how many. The line asks, and **Just one** is an answer too. It
+  is the same by the foot, the yard, or the window. What is free, included, or at no charge is not asked for a price.
+- **Whose it is, whatever the name.** The place in the line says it, and no list has to know it: "Nguyen 14 Elm St West Fargo sink repair
+  90", "3 outlets 40 each Mrs. Adeyemi 701 555 0133", "Oak Street Cafe: fix the door 120", "fix the gate 200 for Bob & Sue Miller", "Uncle
+  Bob fix the gate 90". "Spring cleanup", "Rose bush trimming", and "Kohler faucet repair" are still nobody. **Book a visit** reads what a
+  caller says the same way, and nothing that was said gets lost.
+- **A text greets people the way their owner would:** "Hi Riley,", "Hi Mrs. Adeyemi,", "Hi Bob & Sue,", and a plain "Hi," for "The Millers"
+  or "Blue house".
+- **"Total 260"** at the end is what all of it comes to, and no thing of its own. Where the lines come to something else, that is said.
+- **"Plus tax"** asks how much it is, once, and puts it on every estimate.
+- **A deposit goes the whole way.** "Half down" or "$100 up front" stands under the total and on the estimate. Where the place of the work
+  has a limit for it, the amount keeps to it by itself, and that is said. After the yes, **Record the deposit** makes the invoice and notes
+  the payment on it, and at the end of the job the rest is what is asked for: **Send the invoice** or **Did they pay?**
+- **Mistakes can be taken back.** **Take a payment back** for one that was noted by mistake. An estimate that was only a try takes its
+  invoice, its payments, and its job along when it goes off the lists, and **Off the lists** in History has it, to put it back with all of it.
+- **A receipt**, by text or by email, once an invoice is paid.
+- **Days off and time for yourself.** Pick the first day and the last one, and press **Take Fri Jan 8 to Sun Jan 10 off**.
+- **A note with a day comes back on that day.** "Call Pat on Tuesday" stands on home on Tuesday, and **Done** ends it.
+- **Your business so far**, a line under the apps: what came in, how many customers, and how many prices. Each payment says what it makes
+  in all.
+- **Take it with you.** Name, logo, address, prices, ways to pay, tax, and clock in one file. **Bring in a setup file** under Settings, or
+  **I have a Zorderz file** under the first question, shows what is in it before anything changes. Customers, estimates, photos, and
+  anything that opens a door stay out of it.
+
+For everybody:
+
+- **Every press is heard.** A button that has to wait for its answer is dimmed until the answer is there. The second of two quick presses
+  does not press what has only just come up under the finger, and the same question never opens twice.
+- **A number copied from a phone's contacts** comes with marks that nobody sees, and was no number to any app. They go as it is pasted.
+
+### Changed
+
+For one person ("Just me"):
+
+- Home shows the visits after the next one in a line each, the three most pressing things, and how many more there are. The corner button
+  that opens Settings says so, with the business's letters or logo in it once there are any.
+- Jobs has **To do**, **Later**, and **Done**, and **Start** is the first button of a visit. Estimates has **Open**, **New**, **Invoices**,
+  and **History**, where **Said yes** and **Said no** are a press away. One that did not go out says **Send it**.
+- Before an estimate is saved, the customer stands on one line, so the work and the total are on the same screen. A small number at the end
+  ("new bulb 8") is the price with one tap. An empty list has the button that fills it.
+- **Save and send it** has the text or the email there sooner: what was just looked at is not loaded a second time. And the words for the
+  customer come with the booking itself.
+- An invoice in the list opens where a payment is written down, and not as a picture of the paper. One that is paid says **Paid**.
+- An opened estimate says for when its work is booked, that it has begun, or that it is done. **Make the invoice** stands out once the work
+  is done, and not before.
+- An estimate that is sent once more some days later asks whether they had a chance to look at it, and a late invoice is a friendly reminder.
+- "At" is the price of each one: "hang 3 doors at 85" is three of them, and that is told. It was one price for all three. "For" is for all
+  of them, as before.
+- What is counted by a measure reads as it was said, on the job and in a text: "Labor (3 hours)", "Paint fence (300 sq ft)".
+- Hints are there only where something is in doubt. "The number at the end is read as the price" stood under nearly every estimate.
+- **An invoice says what its estimate says until it is paid.** One more line, another price, or the customer's right name used to change the
+  estimate alone, and the invoice kept the old amount. One that is paid keeps what was paid.
+- A press on a visit in the Schedule opens its job. Month is a plain month, with dots on a phone.
+- A photo taken while a job is running goes to that job.
+- Notes, Hours, Media, a job's own page, and Settings ask nothing that only an office needs, and **Add apps** says in plain words what each
+  app is for, the most useful first.
+- The first time a text or an estimate goes out, the question is who it is from, with the reason that fits the moment. Their first name is
+  asked for there too, and Zorderz greets them by it at once.
+
+### Fixed
+
+- **The first start on a slow line, for everybody:** "Something went wrong loading the app" came up while its files were still on their way,
+  and stayed there when it had long started. It says "Still loading" now. The message is there for a start that really failed.
+- **An opened estimate, for everybody:** after each answer it fell back to "Loading" and lost its place. It stays where it is now while it is
+  read again.
+- **Schedule, for everybody:** on January 1, Month opened on December. It opens on the month it is today.
+- **Gate codes, for everybody:** a phone number beside the word "gate" was taken for its code and hidden, and so were an amount in euros,
+  pounds, yen, or rupees, and a ZIP code ("Fargo ND 58102 gate won't close"). A code stays hidden as before.
+- **New estimate, for everybody:** "Riley Reed <riley@example.com>", as a mail program writes it, lost its address when it was pasted.
+- **The file with a company's data, for everybody:** a value locked with the site's own key could stay in it where many slashes stood close
+  together, about 1 time in 300 for a value inside other data. Nobody else can open such a value. It is left out now, like the others.
+- For one person, **an estimate that was typed without prices lost its words.** "3 shelves" became the customer's address, and in "fix fence,
+  Riley Reed, 701 555 0133" Riley Reed became a town. Each thing is a line now, and the customer stands in the boxes.
+- For one person, "install 22 shelves" cost $22, "delivery 30 miles" was for somebody called Miles, "hooks (10)" was one hook, and "2. hang a
+  door" in a list was two doors.
+- For one person, a price that was remembered for "Door" was put on "paint door frame", and the rest of the words was gone.
+- For one person, **a price beside a gate was taken for its code.** "Back gate 200", "gate 200, latch 60", and "200 for the gate" lost their
+  price, and the customer could read "[gate code sealed]". They are prices now, where the number looks like one and nobody speaks of a code.
+  A code that is typed with an estimate is locked away as before. It is no line of it any more, and the job that comes of it can show it.
+  Where a site cannot lock a code away, it tells you to write it down.
+- For one person, **a text left out what came off.** The lines of an estimate or an invoice with a discount did not add up to its total.
+- For one person, a price in the middle of the words ("fix the sink 90 in the kitchen") was asked for, and a price right before a phone number
+  ("fix sink 400 701 555 0133") was lost. "Labor $65/hr, 3 hrs" came to one hour.
+- For one person, **Save without that line** stayed under the buttons when the line had its price by then, and would have taken it off.
+- For one person, a booked job counted as "waiting for a yes" where nobody had pressed **Mark accepted**, a cancelled visit stayed on the
+  calendar, an invoice that had not gone out said **Sent** in the list, and the customer's own copy could say who had changed it.
+
 ## [2.5.1] - 2027-01-01
 
 A customer's message, read whole. For one person ("Just me") without a billing system; a team reads as before. No table changes.

@@ -111,7 +111,7 @@ class ZJOB_Media {
 			'photosN'      => __( 'Photos (%s)', 'zorderz' ),
 			/* translators: %s: how many photos a person is asked about. */
 			'toCheck'      => __( '%s to check', 'zorderz' ),
-			'open'         => __( 'Open', 'zorderz' ),
+			'open'         => ZJOB_Jobs::solo() ? __( 'Details', 'zorderz' ) : __( 'Open', 'zorderz' ),
 			'take'         => __( 'Take photos', 'zorderz' ),
 			'noCamera'     => __( 'The camera could not be opened here.', 'zorderz' ),
 			'jobPhotos'    => __( 'Photos of this job', 'zorderz' ),

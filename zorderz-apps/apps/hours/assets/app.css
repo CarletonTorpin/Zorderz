@@ -243,3 +243,7 @@
 .zhr-settings .zhr-fs { border: 1px solid var(--sys-border, GrayText); border-radius: 10px; padding: 8px 10px; margin: 8px 0; }
 .zhr-settings .zhr-fs legend { font-weight: 600; padding: 0 4px; }
 .zhr-settings input[type=number], .zhr-settings select, .zhr-settings input[type=date], .zhr-settings input[type=time] { font-size: 16px; min-height: 40px; max-width: 100%; }
+
+/* One person's own switch, above the files to download. */
+.zhr-by-job { display: flex; gap: 10px; align-items: center; flex-basis: 100%; width: 100%; min-height: 48px; color: var(--sys-text); }
+.zhr-by-job input { width: 22px; height: 22px; flex: none; }

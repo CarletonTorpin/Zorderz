@@ -8,7 +8,7 @@
  *   photo-gated completion, with a recorded single-party attestation path for a solo
  *   operator. Consumes the theme's crew-lead hierarchy (ZDZ_Hierarchy), party roster
  *   (ZDZ_Party), media store (ZDZ_User_Media) and geocoder (ZDZ_Media_Geocoder).
- * Version:     1.27.0
+ * Version:     1.28.0
  * Author:      Zorderz
  * License:     GPL-2.0-or-later
  * License URI: https://www.gnu.org/licenses/gpl-2.0.html
@@ -58,7 +58,7 @@ if ( ! defined( 'ABSPATH' ) ) {
 require_once dirname( __DIR__, 2 ) . '/class-loader.php';
 
 // ── Constants ──────────────────────────────────────────────────────
-define( 'ZJOB_VERSION', '1.27.0' );
+define( 'ZJOB_VERSION', '1.28.0' );
 define( 'ZJOB_FILE', __FILE__ );
 define( 'ZJOB_DIR', plugin_dir_path( __FILE__ ) );
 define( 'ZJOB_URL', plugin_dir_url( __FILE__ ) );
@@ -209,6 +209,7 @@ zdz_app_file( ZJOB_DIR . 'includes/class-zjob-project-next.php' );
 zdz_app_file( ZJOB_DIR . 'includes/class-zjob-my-counts.php' );
 zdz_app_file( ZJOB_DIR . 'includes/class-zjob-home-day.php' );   // the person's own jobs, on the day at the top of home
 zdz_app_file( ZJOB_DIR . 'includes/class-zjob-usual.php' );      // the hour, the length, and the addresses their own jobs say by themselves
+zdz_app_file( ZJOB_DIR . 'includes/class-zjob-book.php' );       // a visit that somebody who works alone books before there is an estimate
 zdz_app_file( ZJOB_DIR . 'includes/class-zjob-installed-counts.php' );
 zdz_app_file( ZJOB_DIR . 'includes/class-zjob-upcoming.php' );
 zdz_app_file( ZJOB_DIR . 'includes/class-zjob-project-homes.php' );
@@ -230,6 +231,7 @@ ZJOB_Admin_People::init();
 ZJOB_My_Counts::init();
 ZJOB_Home_Day::init();
 ZJOB_Usual::init();
+ZJOB_Book::init();
 ZJOB_Installed_Counts::init();
 ZJOB_Upcoming::init();
 ZJOB_Project_Homes::init();
@@ -515,6 +517,7 @@ add_action( 'wp_enqueue_scripts', function () {
 		true
 	);
 	ZJOB_Ask_Finished::assets( $uid );
+	ZJOB_Book::assets( (int) $uid );
 }, 20 );
 
 // ── Dashboard app registration (theme interface — after_setup_theme) ──

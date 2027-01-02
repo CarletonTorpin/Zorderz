@@ -48,20 +48,48 @@ class ZEST_Deposit_Check {
 
 	/* ================================================================ the document */
 
-	/** The job's state (two letters) from the row, or ''. */
+	/** The job's state (two letters) from the row, or ''. Whoever works alone has their jobs where their business is, unless the row says otherwise. */
 	public static function region( array $row ): string {
 		$s = strtoupper( trim( (string) ( $row['customer_state'] ?? '' ) ) );
 		if ( preg_match( '/^[A-Z]{2}$/', $s ) ) {
 			return $s;
 		}
+		$at = '';
 		if ( class_exists( 'ZAGR_Pack' ) && method_exists( 'ZAGR_Pack', 'region_of' ) && class_exists( 'ZEST_Terms_Note' ) ) {
 			try {
-				return (string) ZAGR_Pack::region_of( ZEST_Terms_Note::buyer( $row ) );
+				$at = (string) ZAGR_Pack::region_of( ZEST_Terms_Note::buyer( $row ) );
 			} catch ( \Throwable $e ) {
-				return '';
+				$at = '';
 			}
 		}
-		return '';
+		return '' !== $at || ! ZEST_Sheet::alone() ? $at : self::own_region();
+	}
+
+	/** The state of the business's own address: its two letters, 'XX' for one that no pack has rules for, or '' while there is none. */
+	private static function own_region(): string {
+		$r = class_exists( 'ZDZ_Business_Profile' ) ? trim( (string) ZDZ_Business_Profile::get( 'contact.address.region', '' ) ) : '';
+		if ( preg_match( '/^[A-Za-z]{2}$/', $r ) ) {
+			return strtoupper( $r );
+		}
+		if ( '' === $r ) {
+			return null !== ZEST_Deposit_Limit::house() ? 'XX' : '';   // a limit of their own holds wherever they are
+		}
+		try {
+			foreach ( class_exists( 'ZAGR_Pack' ) ? (array) ZAGR_Pack::ids() : array() as $id ) {
+				$p = ZAGR_Pack::load( (string) $id );
+				if ( '' !== (string) ( $p['meta']['region'] ?? '' ) && 0 === stripos( (string) ( $p['meta']['label'] ?? '' ), $r . ':' ) ) {   // "California: home solicitation ..."
+					return (string) $p['meta']['region'];
+				}
+			}
+		} catch ( \Throwable $e ) {
+			return '';
+		}
+		return 'XX';
+	}
+
+	/** Somebody who works alone, and nobody knows where: a limit some place has is something to know, and holds nothing up. */
+	private static function somewhere( array $row ): bool {
+		return ZEST_Sheet::alone() && '' === self::region( $row );
 	}
 
 	/** Read against this row's limit from here on. */
@@ -130,19 +158,52 @@ class ZEST_Deposit_Check {
 	 */
 	public static function refusal( array $row, array $doc, string $doing, int $uid = 0 ): ?array {
 		$found = ZEST_Deposit_Rule::blocking( self::findings( $row, $doc ) );
-		if ( ! $found ) {
+		if ( ! $found || self::somewhere( $row ) ) {
 			return null;
+		}
+		$one = self::plain_view( $uid ) ? null : self::one( $row, $doc );
+		if ( $one ) {
+			/* translators: 1: a sentence that says the limit, 2: the words on a button, "Make it $100" */
+			return array( 'code' => 'deposit_over', 'message' => sprintf( __( '%1$s Press "%2$s" first.', 'zorderz' ), $one['says'], $one['button'] ) );
 		}
 		$num = (string) ( $row['billing_doc_num'] ?? '' );
 		$msg = self::plain_view( $uid ) ? ZEST_Deposit_Rule::refusal_plain( 'estimate', $num, $doing ) : ZEST_Deposit_Rule::refusal_text( $found, 'estimate', $num, $doing );
 		return array( 'code' => 'deposit_over', 'message' => self::cut( $msg ) );
 	}
 
-	/** The open view's payload: findings (cut), the limit in words, and whether this person may fix it. */
+	/**
+	 * For somebody who works alone: the app's own sentence asks for more than the price allows by now. { says, button, much, notes }: one sentence,
+	 * one press, and the notes as they are after it; or null.
+	 */
+	private static function one( array $row, array $doc ): ?array {
+		$had = (string) ( $doc['notes'] ?? '' );
+		$is  = ZEST_Sheet::alone() && '' === (string) ( $row['billing_doc_id'] ?? '' ) ? ZEST_Deposit_Limit::asked( $had ) : 0.0;
+		$pre = $is > 0 ? max( 0, ZEST_Deposit_Rule::base( $doc ) ) : 0;
+		$new = $pre > 0 ? ZEST_Deposit_Limit::typed( array( 'amount' => $is ), $pre, self::region( $row ) ) : array( 'cut' => '' );
+		if ( '' === $new['cut'] ) {
+			return null;
+		}
+		$much = ZEST_Deposit_Limit::money( ZEST_Deposit_Limit::cap_cents( $pre ) );
+		return array(
+			'says'   => ZEST_Deposit_Limit::at_most( self::region( $row ) ),
+			/* translators: %s: an amount of money */
+			'button' => sprintf( __( 'Make it %s', 'zorderz' ), $much ),
+			'much'   => $much,
+			'notes'  => trim( ZEST_Deposit_Limit::without( $had ) . "\n" . $new['sentence'] ),
+		);
+	}
+
+	/** The open view's payload: findings (cut), the limit in words, and whether this person may fix it; one: one() of whoever works alone. */
 	public static function payload( array $row, array $doc, int $uid ): array {
 		$found   = self::findings( $row, $doc );
 		$plain   = self::plain_view( $uid );
 		$fixable = (bool) array_filter( $found, static function ( $f ) { return ! empty( $f['fixable'] ); } );
+		if ( $found && self::somewhere( $row ) ) {
+			$open = '' === (string) ( $row['sent_at'] ?? '' ) && empty( $row['accepted_at'] );   // once it is out, there is nothing left to say
+			/* translators: %s: a limit, "$1,000 or 10% of the price, whichever is less" */
+			$hint = sprintf( __( 'Some states limit a deposit, for example to %s. If yours does, change it. Else send it as it is.', 'zorderz' ), ZEST_Deposit_Limit::describe() );
+			return array( 'limit' => '', 'findings' => array(), 'sure' => 0, 'possible' => 0, 'may_fix' => false, 'hint' => $open ? $hint : '' );
+		}
 		return array(
 			'limit'    => ZEST_Deposit_Limit::active() ? ZEST_Deposit_Limit::describe() : '',
 			'findings' => $plain ? array() : array_map( static function ( $f ) {
@@ -151,7 +212,7 @@ class ZEST_Deposit_Check {
 			'sure'     => count( ZEST_Deposit_Rule::blocking( $found ) ),
 			'possible' => count( $found ) - count( ZEST_Deposit_Rule::blocking( $found ) ),
 			'may_fix'  => $fixable && ! $plain,
-		);
+		) + ( $found && ! $plain ? array_filter( array( 'one' => array_intersect_key( (array) self::one( $row, $doc ), array( 'says' => 1, 'button' => 1 ) ) ) ) : array() );
 	}
 
 	/* ================================================================ ajax */
@@ -177,12 +238,27 @@ class ZEST_Deposit_Check {
 		return array( $fix, $token, $lines );
 	}
 
+	/** zest_dep_fix { id, step: one }: the press of one(). */
+	private static function fix_one( array $row, array $doc, int $uid ): void {
+		$one = self::one( $row, $doc );
+		if ( ! $one ) {
+			wp_send_json_error( array( 'code' => 'changed', 'message' => __( 'The estimate changed meanwhile. Look at it once more.', 'zorderz' ) ), 409 );
+		}
+		self::store_local( $row, $one['notes'], (string) ( $row['terms'] ?? '' ), array(), array() );
+		ZEST_Changes::keep( $row, array( ZEST_Changes::words( 'notes', trim( (string) ( $doc['notes'] ?? '' ) ), $one['notes'] ) ), $uid, __( 'The deposit was put right.', 'zorderz' ) );
+		/* translators: %s: an amount of money */
+		wp_send_json_success( array( 'fixed' => true, 'message' => sprintf( __( 'The deposit is %s now.', 'zorderz' ), $one['much'] ) ) );
+	}
+
 	public static function ajax_fix(): void {
 		list( $uid, $row ) = ZEST_Access::load_owned( 'id', true );
 		if ( self::plain_view( $uid ) ) {
 			wp_send_json_error( array( 'message' => __( 'The deposit wording can\'t be fixed in this view. Ask the salesperson or an admin.', 'zorderz' ) ), 403 );
 		}
 		list( $doc, $from ) = self::doc_for( $row );
+		if ( 'one' === ( isset( $_POST['step'] ) ? sanitize_key( wp_unslash( $_POST['step'] ) ) : '' ) ) { // phpcs:ignore WordPress.Security.NonceVerification.Missing -- nonce verified in ZEST_Access::load_owned() above
+			self::fix_one( $row, $doc, $uid );
+		}
 		list( $fix, $token, $lines ) = self::fix_of( $row, $doc );
 		list( $notes, $terms, $new_lines, $removed, $wrote ) = $fix;
 		$step = isset( $_POST['step'] ) ? sanitize_key( wp_unslash( $_POST['step'] ) ) : 'preview'; // phpcs:ignore WordPress.Security.NonceVerification.Missing -- nonce verified in ZEST_Access::load_owned() above

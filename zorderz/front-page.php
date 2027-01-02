@@ -45,8 +45,8 @@ get_header(); ?>
 						autocapitalize="off"
 						spellcheck="false"
 						autocomplete="off"
-						placeholder="<?php esc_attr_e( 'Search apps or ask a question', 'zorderz' ); ?>"
-						aria-label="<?php esc_attr_e( 'Search apps or ask a question', 'zorderz' ); ?>"
+						placeholder="<?php echo esc_attr( ZDZ_Home_Start::search_words() ); ?>"
+						aria-label="<?php echo esc_attr( ZDZ_Home_Start::search_words() ); ?>"
 						role="combobox" aria-expanded="false" aria-controls="cmd-results" aria-autocomplete="list">
 				</div>
 				<!-- Results dropdown (hidden until the user types) -->
@@ -93,6 +93,8 @@ get_header(); ?>
 	<!-- === SUB-VIEW: SETTINGS === -->
 	<div id="sv-settings" class="sub-view" role="main">
 		<div id="profile-card-area"></div>
+		<?php // One person's business: the setup, and the file to take along or to bring in. Drawn by assets/js/zdz-mine.js. ?>
+		<div class="settings-section" id="settings-mine" hidden></div>
 		<div class="settings-section">
 			<h4><?php esc_html_e( 'Appearance', 'zorderz' ); ?></h4>
 			<div class="theme-grid" id="theme-grid"></div>
@@ -133,13 +135,17 @@ get_header(); ?>
 	if ( '' === $bnav_logo_src ) {
 		$bnav_logo_src = $bnav_logo_light ?: $bnav_logo_dark;
 	}
+	// One person: the corner says what it opens. Until the business has a name its letters would be the site's ("MWW"), which
+	// mean nothing to anybody: a gear stands there. assets/js/zdz-setup.js puts the letters or the logo in as soon as there are any.
+	$bnav_one  = class_exists( 'ZDZ_Home_Start' ) && ( ZDZ_Home_Start::alone() || ZDZ_Home_Start::asks( (int) get_current_user_id() ) );
+	$bnav_gear = $bnav_one && class_exists( 'ZDZ_Setup' ) && ! ZDZ_Setup::named();
 	?>
 	<nav class="bnav" role="navigation" aria-label="<?php esc_attr_e( 'Main navigation', 'zorderz' ); ?>">
 		<button class="ni active" data-view="sv-dash" aria-label="<?php esc_attr_e( 'Apps', 'zorderz' ); ?>">
 			<i data-lucide="layout-grid"></i>
 			<span class="ni-label"><?php esc_html_e( 'Apps', 'zorderz' ); ?></span>
 		</button>
-		<button class="bnav-logo" id="bnav-logo" aria-label="<?php esc_attr_e( 'Settings', 'zorderz' ); ?>">
+		<button class="bnav-logo<?php echo $bnav_one ? ' is-one' : ''; ?>" id="bnav-logo" aria-label="<?php esc_attr_e( 'Settings', 'zorderz' ); ?>">
 			<?php if ( $bnav_logo_src ) : ?>
 				<img id="bnav-logo-img"<?php echo $bnav_dark_ink ? ' class="is-dark-ink"' : ''; ?>
 					src="<?php echo esc_url( $bnav_logo_src ); ?>"
@@ -158,8 +164,13 @@ get_header(); ?>
 					data-logo-dark=""
 					data-logo-light=""
 					data-logo-vertical="<?php echo esc_attr( $bnav_logo_vertical ); ?>">
+			<?php elseif ( $bnav_gear ) : ?>
+				<i data-lucide="settings"></i>
 			<?php else : ?>
 				<span class="bnav-logo-text"><?php echo esc_html( $bnav_monogram ); ?></span>
+			<?php endif; ?>
+			<?php if ( $bnav_one ) : ?>
+				<span class="ni-label"><?php esc_html_e( 'Settings', 'zorderz' ); ?></span>
 			<?php endif; ?>
 		</button>
 		<!-- Bug Report trigger — ladybug icon, positioned via CSS order -->

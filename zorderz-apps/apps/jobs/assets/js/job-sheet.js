@@ -229,7 +229,8 @@
 		var url = mapUrl(d);
 		var link = function (u, t) { return '<a href="' + esc(u) + '" target="_blank" rel="noopener">' + esc(t) + '</a>'; };
 		var tel = String(d.phone || '').replace(/[^\d+]/g, '');
-		var place = !d.address ? '' : '<section class="zjobs-sec"><h3>' + esc(word('place', 'Location')) + '</h3><p>' +
+		// One person: the address above opens the map, and that it "is not on the map yet" helps nobody.
+		var place = !d.address || (d.solo && !d.placed) ? '' : '<section class="zjobs-sec"><h3>' + esc(word('place', 'Location')) + '</h3><p>' +
 			esc([d.map ? word('onMap', 'The address is on the map.') : word('offMap', 'The address is not on the map yet. "Look for photos of this job" finds it.'), d.placed ? word('withPlace', 'Photos that know where they were taken: %s.', d.placed) : ''].filter(Boolean).join(' ')) + '</p>' +
 			(url ? '<p><a class="zjobs-btn" href="' + esc(url) + '" target="_blank" rel="noopener"><i data-lucide="map-pin"></i><span>' + esc(word('openMaps', 'Open in Maps')) + '</span></a></p>' : '') + '</section>';
 		var way = d.project && String(d.project.id) !== String(S.o.project || '') && typeof window.openApp === 'function'
@@ -239,7 +240,7 @@
 			row(word('business', 'Business'), text(d.business)) +
 			row(word('address', 'Address'), d.address ? (url ? link(url, d.address) : esc(d.address)) : '') +
 			row(word('phone', 'Phone'), d.phone ? (tel ? '<a href="tel:' + esc(tel) + '">' + esc(d.phone) + '</a>' : esc(d.phone)) : '') +
-			row(word('when', 'When'), text(d.when || word('noWhen', 'Not scheduled'))) +
+			row(word('when', 'When'), text(d.when || word('noWhen', 'Not scheduled')) + (d.moves && window.ZJOBBook && window.ZJOBBook.when ? ' <button type="button" class="zjobs-link" data-do="when">' + esc(d.when ? word('change', 'Change') : word('pickDay', 'Pick a day')) + '</button>' : '')) +
 			row(word('shop', 'Shop'), text(d.ready)) +
 			row(word('crm', 'In the CRM'), d.stage ? esc(d.stage.says) + (d.stage.says !== d.stage.stage ? ' <span class="zjobs-quiet">' + esc(d.stage.stage) + '</span>' : '') : '') +
 			row(word('does', 'Does the work'), text(d.does)) +
@@ -325,9 +326,9 @@
 		var was = drafts[S.id] || {};
 		var form = slot ? '' : '<div class="zjobs-form"><label for="zjobs-words">' + esc(word('addNote', 'Add a note')) + '</label>' +
 			'<textarea id="zjobs-words" data-zdz-typed="no" rows="3" maxlength="2000" placeholder="' + esc(word('noteHint', 'What happened, what is needed, what to watch out for')) + '">' + esc(was.words || '') + '</textarea>' +
-			'<label class="zjobs-tick"><input type="checkbox" data-note-team' + (was.team ? ' checked' : '') + '><span>' + esc(word('shareTeam', 'Share with the team')) + '</span></label>' +
+			(d.solo && !d.notes_crm ? '' : '<label class="zjobs-tick"><input type="checkbox" data-note-team' + (was.team ? ' checked' : '') + '><span>' + esc(word('shareTeam', 'Share with the team')) + '</span></label>') +
 			(d.notes_crm ? '<label class="zjobs-tick"><input type="checkbox" data-note-crm' + (was.crm ? ' checked' : '') + '><span>' + esc(word('copyCrm', 'Copy it to the CRM too')) + '</span></label>' : '') +
-			'<p class="zjobs-quiet">' + esc(d.notes_crm ? word('noteCrm', 'A note is for the people of this job, unless you share it. Only a shared one can be copied to the CRM.') : word('notePlain', 'A note is for the people of this job, unless you share it.')) + '</p>' +
+			(d.solo && !d.notes_crm ? '' : '<p class="zjobs-quiet">' + esc(d.notes_crm ? word('noteCrm', 'A note is for the people of this job, unless you share it. Only a shared one can be copied to the CRM.') : word('notePlain', 'A note is for the people of this job, unless you share it.')) + '</p>') +
 			'<button type="button" class="zjobs-btn is-main" data-do="note-save">' + esc(word('saveNote', 'Save the note')) + '</button></div>';
 		return (slot || form) + (kept.length ? '<section class="zjobs-sec">' + (slot ? '<h3>' + esc(word('keptHere', 'Kept with this job')) + '</h3>' : '') + kept.map(function (n) {
 			return note(n, (n.answers || []).length ? '<div class="zjobs-answers">' + n.answers.map(function (a) { return note(a); }).join('') + '</div>' : '');
@@ -412,6 +413,7 @@
 		if (what === 'note-save') { saveNote(b); }
 		if (what === 'note-remove') { removeNote(b); }
 		if (what === 'source') { pickSource(); }
+		if (what === 'when') { window.ZJOBBook.when(S.id); }
 		if (what === 'project') { toProject(String(S.d.project.id)); }
 	}
 
@@ -428,6 +430,17 @@
 		setTimeout(go, 400);
 		S.sheet.close();
 	}
+
+	/* Its day changed while it is open here. */
+	document.addEventListener('zdz:schedule-changed', function (e) {
+		var me = S, x = (e && e.detail) || {};
+		if (!me || !me.d || !me.d.moves || String(x.id) !== String(me.id)) { return; }
+		post('zjob_job_sheet', { id: me.id }).then(function (res) {
+			if (S !== me || !res || !res.success) { return; }
+			keepDraft(me);
+			take(res.data);
+		});
+	});
 
 	/* A photo was taken, added or taken off: the number on the tab, and the photos when the job is opened there again. */
 	document.addEventListener('zjob_job_photos', function (e) {

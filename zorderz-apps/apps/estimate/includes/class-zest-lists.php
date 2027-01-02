@@ -137,7 +137,12 @@ class ZEST_Lists {
 			'word'        => self::word( $row, 0 === $at['older'] ? $at : array() ),
 			'needs_price' => $total <= 0.004,
 			'needs_email' => self::needs_email( $row ),
-		) + ( $amounts ? array( 'total' => $total ) : array() );
+		) + ( $amounts ? array( 'total' => $total ) : array() ) + ( ZEST_Sheet::alone() && ! self::was_sent( $row ) ? array( 'unsent' => true ) : array() );
+	}
+
+	/** Has the customer got it? */
+	public static function was_sent( array $row ): bool {
+		return 'sent' === (string) ( $row['status'] ?? '' ) || ! empty( $row['sent_at'] );
 	}
 
 	/** Is there no address to send it to, though the billing system could send it? */
@@ -163,13 +168,16 @@ class ZEST_Lists {
 		if ( 'gone' === ( $at['why'] ?? '' ) && 'void' !== $st ) {
 			return 2 === $at['vis'] ? __( 'Archived', 'zorderz' ) : __( 'Deleted in billing', 'zorderz' );
 		}
+		if ( 'void' === $st && class_exists( 'ZEST_Sheet' ) && ZEST_Sheet::alone() ) {
+			return __( 'Off the lists', 'zorderz' );   // whatever it was before
+		}
 		if ( 'converted' === $st || 6 === $copy ) {
 			return __( 'Invoiced', 'zorderz' );
 		}
 		if ( 'accepted' === $st || ! empty( $row['accepted_at'] ) || 5 === $copy ) {
 			return __( 'Accepted', 'zorderz' );
 		}
-		$fixed = array( 'declined' => __( 'Declined', 'zorderz' ), 'void' => __( 'Off the lists', 'zorderz' ), 'imported' => __( 'Imported', 'zorderz' ) );
+		$fixed = array( 'declined' => class_exists( 'ZEST_Sheet' ) && ZEST_Sheet::alone() ? __( 'Said no', 'zorderz' ) : __( 'Declined', 'zorderz' ), 'void' => __( 'Off the lists', 'zorderz' ), 'imported' => __( 'Imported', 'zorderz' ) );
 		if ( isset( $fixed[ $st ] ) ) {
 			return $fixed[ $st ];
 		}

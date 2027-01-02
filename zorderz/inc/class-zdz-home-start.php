@@ -41,6 +41,7 @@ final class ZDZ_Home_Start {
 
 	const APPS   = 'zdz_home_apps';
 	const CHOICE = 'zdz_home_choice';   // 'alone', 'team', or not there: never asked
+	const AFTER  = 3;                   // visits named under the next one
 	const DAY    = 'zdz_home_day';
 	const SOLO   = 'zjob_solo_operator'; // Jobs' own switch: one person runs everything here
 	const MAX    = 80;
@@ -206,9 +207,40 @@ final class ZDZ_Home_Start {
 		return (array) apply_filters( 'zdz_home_needs', $all );
 	}
 
+	/** What the search on home says it finds. One person without an Ai has customers and apps to look for, and nobody to ask. */
+	public static function search_words(): string {
+		return self::alone() && ! self::ai_ready() ? __( 'Find a customer or an app', 'zorderz' ) : __( 'Search apps or ask a question', 'zorderz' );
+	}
+
 	/** Can the chat answer a question here? */
 	public static function ai_ready(): bool {
 		return class_exists( 'ZDZ_Core_LLM' ) && '' !== (string) ( ZDZ_Core_LLM::role( 'reason' )['model'] ?? '' );   // as the chat itself decides (ZANA_Surface::no_ai(), which is its own)
+	}
+
+	/** What an app does for somebody who works alone, in the "Add apps" list. Where there is none, the app's own line stands. */
+	private static function plain(): array {
+		return array(
+			'estimate-creator' => __( 'Write an estimate, send it, and make the invoice from it.', 'zorderz' ),
+			'jobs'             => __( 'The visits you have booked. Start, take photos, finish.', 'zorderz' ),
+			'scheduler'        => __( 'Your week, your month, and your days off.', 'zorderz' ),
+			'hours'            => __( 'How long you worked, by day and by job.', 'zorderz' ),
+			'zdz-camera'       => __( 'Take photos. While a job is running, they go to that job.', 'zorderz' ),
+			'zdz-media'        => __( 'All your photos and sketches in one place.', 'zorderz' ),
+			'zdz-notes'        => __( 'What you want to remember. A note with a day comes back on that day.', 'zorderz' ),
+			// what can be added, the most useful to one person first
+			'invoice'          => __( 'Let customers pay an invoice by card, online.', 'zorderz' ),
+			'zdz-sketch-pad'   => __( 'Draw with your finger: a plan, or how something goes together.', 'zorderz' ),
+			'agreements'       => __( 'Agreements your customers read and sign.', 'zorderz' ),
+			'projects'         => __( 'Bigger work with several visits and orders: where it stands, and what comes next.', 'zorderz' ),
+			'stock'            => __( 'What you have on the shelf, and what runs low.', 'zorderz' ),
+			'knowledge-vault'  => __( 'Your own papers in one place: manuals, price lists, warranties.', 'zorderz' ),
+			'marketing'        => __( 'Where your yard signs and your trailer stand now.', 'zorderz' ),
+			'doorhangers'      => __( 'Where to hang door hangers, and where you have been.', 'zorderz' ),
+			'route-planner'    => __( 'A route for door hangers, planned around the weather.', 'zorderz' ),
+			'prep'             => __( 'Plan your cuts, so less goes to waste.', 'zorderz' ),
+			'dotplot'          => __( 'Your days at a glance: a dot for each thing that happened.', 'zorderz' ),
+			'game'             => __( 'A small game for a break.', 'zorderz' ),
+		);
 	}
 
 	/** One app's need, in words, or '' when it can be used as it is. */
@@ -224,9 +256,10 @@ final class ZDZ_Home_Start {
 		}
 	}
 
-	/** Every app this person has, for the "Add apps" list: { id, on, needs, team, start: its place among the starting apps, or 0 }. */
+	/** Every app this person has, for the "Add apps" list: { id, on, needs, team, start: its place among the starting apps, or 0; for one person says, place }. */
 	public static function listing( int $uid ): array {
 		$needs = self::needs();
+		$plain = self::alone() ? self::plain() : array();
 		$on    = self::apps();
 		$out   = array();
 		foreach ( ZDZ_Plugin_API::get_instance()->get_user_app_configs( $uid ) as $a ) {
@@ -241,7 +274,7 @@ final class ZDZ_Home_Start {
 				'needs' => self::lacks( $row ),
 				'team'  => ! empty( $row['team'] ),
 				'start' => (int) array_search( $id, array_merge( array( '' ), self::start_apps() ), true ),
-			);
+			) + ( isset( $plain[ $id ] ) ? array( 'says' => $plain[ $id ], 'place' => 1 + (int) array_search( $id, array_keys( $plain ), true ) ) : array() );
 		}
 		return $out;
 	}
@@ -259,12 +292,14 @@ final class ZDZ_Home_Start {
 			'day'   => $day,
 			'now'   => $day ? self::day( $uid, time() ) : null,   // drawn with the page; asked again when the person comes back to it
 			'alone' => self::alone(),
+			'business' => class_exists( 'ZDZ_Setup' ) && ZDZ_Setup::named() ? (string) ZDZ_Business_Profile::name() : '',
 			// The number tiles come from the billing system, the CRM and the business's website: with none of them they are a row of dashes.
 			'quiet' => $day && self::no_figures(),
 			'list'  => $may ? self::listing( $uid ) : array(),
 			'tabs'  => self::TABS,
 			'url'   => esc_url_raw( rest_url( ZDZ_REST_NS . '/home' ) ),
 			'text'  => self::words(),
+			'asks'  => ! self::alone() || self::ai_ready(),   // is there somebody to ask? Else the search leaves the chat out
 		);
 	}
 
@@ -302,6 +337,10 @@ final class ZDZ_Home_Start {
 			'askTitle'   => __( 'Who is this for?', 'zorderz' ),
 			'askLead'    => __( 'It decides what you see first. You can change it any time.', 'zorderz' ),
 			'alone'      => __( 'Just me', 'zorderz' ),
+			'you'        => __( 'You', 'zorderz' ),
+			/* translators: %d: how many more lines there are */
+			'moreNotes'  => __( '%d more', 'zorderz' ),
+			'services'   => __( 'Connect other services', 'zorderz' ),
 			/* translators: %d: how many apps */
 			'aloneSays'  => 7 === count( self::start_apps() ) ? __( 'Seven apps to start, and your day at the top. Add more when you need them.', 'zorderz' ) : sprintf( _n( '%d app to start, and your day at the top. Add more when you need them.', '%d apps to start, and your day at the top. Add more when you need them.', count( self::start_apps() ), 'zorderz' ), count( self::start_apps() ) ),
 			'team'       => __( 'Me and a team', 'zorderz' ),
@@ -310,6 +349,8 @@ final class ZDZ_Home_Start {
 			'addTitle'   => __( 'Apps on your home screen', 'zorderz' ),
 			'addLead'    => __( 'Turn on what you want to see. The rest are put away, and search still finds them.', 'zorderz' ),
 			'ready'      => __( 'Ready to use', 'zorderz' ),
+			'canAdd'     => __( 'You can add', 'zorderz' ),
+			'onNow'      => __( 'On your home screen now', 'zorderz' ),
 			'connect'    => __( 'Connect something first', 'zorderz' ),
 			'forTeam'    => __( 'For when you have a team', 'zorderz' ),
 			/* translators: %s: what an app needs first ("an Ai key") */
@@ -334,7 +375,7 @@ final class ZDZ_Home_Start {
 			'call'       => __( 'Call', 'zorderz' ),
 			/* translators: %d: how many more visits there are today */
 			'later'      => __( 'and %d more today', 'zorderz' ),
-			'free'       => __( 'Nothing booked yet', 'zorderz' ),
+			'free'       => self::alone() ? __( 'Nothing booked right now', 'zorderz' ) : __( 'Nothing booked yet', 'zorderz' ),
 			'freeSays'   => __( 'Your next visit shows here, with the address and a button to call.', 'zorderz' ),
 			'newOne'     => __( 'New estimate', 'zorderz' ),
 			'phone'      => __( 'Put this app on your phone', 'zorderz' ),
@@ -452,7 +493,7 @@ final class ZDZ_Home_Start {
 	}
 
 	/**
-	 * The parts every app gave, put in order: { visit, later, tiles, notes, steps }. A visit is the first one that is not
+	 * The parts every app gave, put in order: { visit, after (the next ones, in a line each), later (how many more today), buttons, tiles, notes, steps }. A visit is the first one that is not
 	 * over; one that was started comes before one that has not. An app that breaks costs only its own part.
 	 */
 	public static function day( int $uid, int $now ): array {
@@ -491,12 +532,31 @@ final class ZDZ_Home_Start {
 			$first['day']  = '' === $near ? (string) wp_date( ZDZ_Business_Profile::date_text( 'l, F j' ), (int) $first['at'], $tz ) : '';
 			$first['time'] = (string) wp_date( ZDZ_Business_Profile::time_format(), (int) $first['at'], $tz );   // the day and the clock as the business writes them
 		}
+		$after = array();
+		foreach ( self::alone() ? array_slice( $visits, 1, self::AFTER ) : array() as $v ) {   // one person: the day is theirs, and no board shows it
+			$d       = $date( (int) $v['at'] );
+			$after[] = array(
+				'near' => $d === $date( $now ) ? 'today' : '',
+				'day'  => $d === $date( $now ) ? '' : (string) wp_date( ZDZ_Business_Profile::date_text( 'D, M j' ), (int) $v['at'], $tz ),
+				'time' => (string) wp_date( ZDZ_Business_Profile::time_format(), (int) $v['at'], $tz ),
+				'name' => (string) ( ( $v['name'] ?? '' ) ?: ( $v['what'] ?? '' ) ),
+				'app'  => (string) ( $v['app'] ?? '' ),
+				'open' => $v['open'] ?? null,
+			);
+		}
 		$steps = self::in_order( $day['steps'] );
+		$to_begin = static function ( $s ) { return ! empty( $s['app'] ) && empty( $s['done'] ); };   // the first piece of work
+		if ( self::alone() && array_filter( $steps, $to_begin ) && self::has_work() ) {   // one person who booked a visit before the first estimate has begun as well
+			$steps = array_map( static function ( $s ) use ( $to_begin ) { return $to_begin( $s ) ? array( 'done' => true ) + $s : $s; }, $steps );
+		}
 		return array(
 			'visit' => $first,
-			'later' => $later,
+			'after' => $after,
+			'later' => max( 0, $later - count( array_filter( $after, static function ( $v ) { return 'today' === $v['near']; } ) ) ),
+			'buttons' => array_slice( array_values( array_filter( (array) ( $day['buttons'] ?? array() ), static function ( $b ) { return is_array( $b ) && ! empty( $b['label'] ) && ! empty( $b['event'] ); } ) ), 0, 2 ),
+			'built' => self::alone() && class_exists( 'ZDZ_Setup_File' ) ? array_map( static function ( $r ) { return array( 'says' => (string) $r['says'], 'label' => (string) $r['label'] ); }, array_slice( ZDZ_Setup_File::so_far( $uid ), 0, 3 ) ) : array(),   // the line under the apps
 			'tiles' => array_slice( self::in_order( $day['tiles'] ), 0, 4 ),
-			'notes' => array_slice( self::in_order( $day['notes'] ), 0, 3 ),
+			'notes' => array_slice( self::in_order( $day['notes'] ), 0, self::alone() ? 8 : 3 ),   // of eight the page shows three, and says how many more
 			'steps' => array_filter( $steps, static function ( $s ) { return empty( $s['done'] ); } ) ? $steps : array(),
 		);
 	}

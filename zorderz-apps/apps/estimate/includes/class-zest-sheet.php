@@ -14,7 +14,8 @@
  *                                  is recorded, as the watch would (ZEST_Accept_Watch)
  *   zest_sheet_original {id}       what it was made from: the words, the photo, and what was left out; gate codes cut
  *   zest_sheet_off {id, back}      the admin tier: the record off every list (status void), or back where it was. The billing
- *                                  system and the CRM are not told, and the answer says so
+ *                                  system and the CRM are not told, and the answer says so. For somebody who works alone its invoice,
+ *                                  what was paid on it, and its job go along, and come back with it
  *   zest_sync_now, zest_sync_counts   the admin tier: the round that otherwise runs twice a day, now; and how many
  *                                  estimates there are, in the billing system, and told to the CRM
  *
@@ -89,7 +90,7 @@ final class ZEST_Sheet {
 			return '';
 		}
 		$on = ! empty( $row['accepted_at'] ) ? ZEST_Accept_Record::day( (string) $row['accepted_at'] ) : '';
-		$by = self::who( (int) ( $row['accepted_by'] ?? 0 ) );
+		$by = self::alone() ? '' : self::who( (int) ( $row['accepted_by'] ?? 0 ) );   // nobody else could have
 		if ( '' === $on ) {
 			return __( 'Accepted', 'zorderz' );
 		}
@@ -110,7 +111,7 @@ final class ZEST_Sheet {
 
 	/**
 	 * @return array{ word:string, approved:string, approved_by:string, approved_on:string, sent_on:string, sent_desk:bool, accepted:string, email:string, needs_email:bool,
-	 *                own_mail:bool (this site emails it itself), by_text:bool, tel:string (ZEST_Own_Text: from their own phone), alone:bool (alone()), invoice:array|null (own_invoice()), elsewhere:bool, needs_price:bool, fp:string,
+	 *                said_no:bool (somebody who works alone noted it), own_mail:bool (this site emails it itself), by_text:bool, tel:string (ZEST_Own_Text: from their own phone), alone:bool (alone()), invoice:array|null (own_invoice()), elsewhere:bool, needs_price:bool, fp:string,
 	 *                may:array<string,bool> }
 	 */
 	public static function state( array $row, array $doc, string $from, int $uid ): array {
@@ -125,6 +126,7 @@ final class ZEST_Sheet {
 		$admin  = ZEST_Access::is_admin_tier( $uid );
 		$can    = ZEST_Billing_Doc::available();
 		$own    = ZEST_Own_Mail::offered( $row );
+		$no     = self::alone() && ZEST_Accept_Record::said_no( $row );   // nothing goes to them, until it is open again
 		return array(
 			'word'        => $away ? __( 'Archived', 'zorderz' ) : ZEST_Lists::word( $row ),
 			'approved'    => '' === $ok ? 'no' : ( $unread ? 'unread' : ( hash_equals( $ok, $fp ) ? 'yes' : 'changed' ) ),
@@ -139,20 +141,24 @@ final class ZEST_Sheet {
 			'tel'         => ZEST_Own_Text::offered( $row ) ? ZEST_Own_Text::number( $row ) : '',
 			'by_text'     => ZEST_Own_Text::offered( $row ),
 			'alone'       => self::alone(),
-			'invoice'     => self::own_invoice( $row ),
+			'said_no'     => $no,
+			'invoice'     => $no ? null : self::own_invoice( $row ),
+			/** The work of this estimate, where Jobs knows it: { job, when, done, started }. @param array|null $is @param int $id */
+			'visit'       => self::alone() ? apply_filters( 'zest_visit_of', null, (int) $row['id'] ) : null,
+			'deposit'     => self::alone() ? ZEST_Deposit_Limit::asked( (string) ( $row['notes'] ?? '' ) ) : 0,
 			'elsewhere'   => self::elsewhere( $row ),
 			'needs_price' => ZEST_Line_Edits::total( ZEST_Line_Edits::lines_from_doc( $doc ) ) <= 0.004,
 			'fp'          => $unread ? '' : $fp,
 			'may'         => array(
-				'approve' => ! $void && ! $away,
-				'send'    => ! $void && ! $away && ( $can || $own || ( class_exists( 'ZEST_Away' ) && ZEST_Away::can_email( $row, $uid ) ) ),
-				'invoice' => ! $void && null !== self::own_invoice( $row ),
+				'approve' => ! $void && ! $away && ! $no,
+				'send'    => ! $void && ! $away && ! $no && ( $can || $own || ( class_exists( 'ZEST_Away' ) && ZEST_Away::can_email( $row, $uid ) ) ),
+				'invoice' => ! $void && ! $no && null !== self::own_invoice( $row ),
 				'accept'  => ! $done && ! $away,
 				'person'  => ! $void,
 				'refresh' => $can && '' !== (string) ( $row['billing_doc_id'] ?? '' ),
 				'off'     => $admin && ! $void,
 				'back'    => $admin && $void,
-			),
+			) + ( self::alone() ? array( 'no' => ! $away && ZEST_Accept_Record::says_no( $row ) ) : array() ),   // a team records a no with its follow-up
 		);
 	}
 
@@ -184,6 +190,9 @@ final class ZEST_Sheet {
 		if ( $id > 0 ) {
 			global $wpdb;
 			$no = $wpdb->get_var( $wpdb->prepare( 'SELECT invoice_number FROM ' . ZEST_DB::invoices_table() . ' WHERE id = %d', $id ) ); // phpcs:ignore WordPress.DB.PreparedSQL.NotPrepared -- the app's own table name; the id is a placeholder
+			if ( null !== $no && self::alone() && 'void' === (string) ( $row['status'] ?? '' ) ) {
+				return null;   // it went off the lists with the estimate, and comes back with it
+			}
 			if ( null !== $no ) {
 				return array( 'id' => $id, 'number' => (string) $no, 'url' => home_url( self::alone() ? '/?zest_inv=' . $id : '/?zdz_docs=1#invoice-' . $id ), 'facts' => class_exists( 'ZEST_Own_Invoice' ) ? ZEST_Own_Invoice::facts( $id, $row ) : null );
 			}
@@ -367,6 +376,11 @@ final class ZEST_Sheet {
 		$now = ZEST_Access::row( $id );
 		if ( ! is_array( $now ) || $back === ( 'void' === (string) $now['status'] ) ) {
 			return array( 'ok' => false, 'message' => __( 'That could not be saved just now. Try again in a minute.', 'zorderz' ) );
+		}
+		if ( self::alone() ) {   // nobody else would take them off one by one
+			ZEST_Own_Invoice::off( $now, $back );
+			/** One person took an estimate off the lists, or put it back. Its job goes with it. @param int $id @param bool $back */
+			do_action( 'zest_taken_off', $id, $back );
 		}
 		if ( class_exists( 'ZEST_Follow_Clock' ) ) {
 			ZEST_Follow_Clock::forget_due();

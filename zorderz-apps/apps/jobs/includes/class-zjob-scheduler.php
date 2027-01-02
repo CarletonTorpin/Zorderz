@@ -225,11 +225,11 @@ class ZJOB_Scheduler {
 		}
 	}
 
-	/** Calendar title: "<component> - <customer>". */
+	/** Calendar title: "<component> - <customer>"; for one person "<the work> - <customer>". */
 	private static function title_for( array $row ): string {
-		$comp = function_exists( 'zjob_component_label' )
+		$comp = ZJOB_Jobs::solo() && class_exists( 'ZJOB_Book' ) ? ZJOB_Book::called( $row ) : ( function_exists( 'zjob_component_label' )
 			? zjob_component_label( (string) ( $row['component'] ?? '' ) )
-			: ucfirst( (string) ( $row['component'] ?? 'Job' ) );
+			: ucfirst( (string) ( $row['component'] ?? 'Job' ) ) );
 		$cust = trim( (string) ( $row['customer_name'] ?? '' ) );
 		$title = $cust !== '' ? ( $comp . ' - ' . $cust ) : $comp;
 		return mb_substr( $title, 0, 200 );

@@ -93,6 +93,14 @@ back, so a double tap never sends twice.
 The busy mark takes the button's own text color (`--zdz-busy-ink`, read just before the label is hidden), so it
 shows on a white button as well as a dark one.
 
+- **Every press is heard, and is for what stood there.** The kit does this for every app, whoever drew the button:
+  - Where a press asks the server and nothing has changed after a moment, the button dims until the answer is in
+    (`zdz-heard`). Anything of your own, such as `busy`, goes first.
+  - Many people press twice. Where the first press brought something new under the finger (a sheet, its dark edge,
+    another button), the second one is not for that and is dropped. The same button drawn again, such as "Next",
+    takes every press.
+  - Two presses that both open the same question after their request open it once.
+
 ## 4. Loading
 
 ```js

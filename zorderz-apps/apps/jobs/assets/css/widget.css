@@ -157,6 +157,8 @@
 	.zjob-w-filters { gap: 6px; }
 	.zjob-chip { min-height: 44px; padding: 6px 8px; letter-spacing: 0; }
 }
+.zjob-add { min-height: 44px; margin-left: auto; padding: 6px 14px; font: inherit; font-weight: var(--sys-font-wt-sb, 600); color: var(--sys-text-brand, #FFFFFF); background: var(--sys-brand, #5150D6); border: 0; border-radius: var(--ref-radius-full, 999px); cursor: pointer; white-space: nowrap; }
+.zjob-add:focus-visible { outline: 2px solid var(--sys-brand, #5150D6); outline-offset: 2px; }
 .zjob-chip:focus-visible { outline: 2px solid var(--sys-brand, #5150D6); outline-offset: 2px; }
 
 /* ==========================================================================
@@ -743,6 +745,10 @@
 .zjobc-add:hover:not(:disabled) { border-color: var(--sys-brand, #5150D6); color: var(--sys-brand-hover, #433FBD); }
 .zjobc-add:disabled { opacity: 0.55; cursor: default; }
 .zjobc-add i { width: 18px; height: 18px; }
+.zjobc-later {
+	min-height: 44px; padding: 8px 12px; border: 0; background: none; cursor: pointer;
+	font-size: 15px; font-family: inherit; font-weight: var(--sys-font-wt-sb, 600); color: var(--sys-brand, #5150D6);
+}
 .zjobc-foot {
 	display: flex; align-items: center; gap: 10px;
 	padding: 12px 16px; border-top: 1px solid var(--sys-border, #E2E8F0);

@@ -228,20 +228,35 @@ class ZJOB_Sealed {
 		return $out;
 	}
 
-	/** The job cards of a list, each with `sealed`: what its Show code buttons need. Only a job with a code is asked about. */
-	public static function on_cards( array $cards, int $uid ): array {
+	/** The job cards of a list, each with `sealed`: what its Show code buttons need. Only a job with a code is asked about. $of: the estimate of each job, by the job's id. */
+	public static function on_cards( array $cards, int $uid, array $of = array() ): array {
 		$with = self::ids_with_codes( 'job', array_column( $cards, 'id' ) );
 		foreach ( $cards as $i => $c ) {
 			$cards[ $i ]['sealed'] = isset( $with[ (string) (int) $c['id'] ] ) ? self::for_scope( 'job', (string) (int) $c['id'], $uid ) : array();
+			if ( 'done' !== (string) ( $c['status'] ?? '' ) ) {
+				$cards[ $i ]['sealed'] = self::with_its_estimate( $cards[ $i ]['sealed'], (int) ( $of[ (int) $c['id'] ] ?? 0 ), $uid );
+			}
 		}
 		return $cards;
+	}
+
+	/** For one person, a code that was typed with the estimate is on its job as well: nobody looks for it in another app in front of a gate. */
+	private static function with_its_estimate( array $rows, int $estimate, int $uid ): array {
+		if ( $estimate <= 0 || ! class_exists( 'ZDZ_Home_Start' ) || ! method_exists( 'ZDZ_Home_Start', 'alone' ) || ! ZDZ_Home_Start::alone() || self::is_kiosk( $uid ) ) {
+			return $rows;
+		}
+		/** The codes kept with an estimate, as "Show code" lists them: never a code. @param array $rows ZDZ_Sealed::info() rows @param int $estimate @param int $uid */
+		foreach ( (array) apply_filters( 'zest_codes_of', array(), $estimate, $uid ) as $i ) {
+			$rows[] = array( 'id' => (int) ( $i['id'] ?? 0 ), 'kind' => (string) ( $i['kind'] ?? '' ), 'label' => (string) ( $i['label'] ?? '' ), 'added' => (string) ( $i['added'] ?? '' ), 'may_open' => ! empty( $i['may_open'] ) );
+		}
+		return $rows;
 	}
 
 	/** An opened job's access notes and its codes: { notes, sealed }. */
 	public static function of_job( array $job, int $uid ): array {
 		return array(
 			'notes'  => (string) ( $job['access_notes'] ?? '' ),
-			'sealed' => self::for_scope( 'job', (string) (int) ( $job['id'] ?? 0 ), $uid ),
+			'sealed' => self::with_its_estimate( self::for_scope( 'job', (string) (int) ( $job['id'] ?? 0 ), $uid ), (int) ( $job['estimate_id'] ?? 0 ), $uid ),
 		);
 	}
 

@@ -182,7 +182,7 @@
 		box.appendChild( h( 'div', 'zest-confirm-q', question ) );
 		var row = h( 'div', 'zest-action-row' );
 		var no = btn( onNo ? 'Not now' : 'Cancel', 'zest-btn-secondary', function () { parent.removeChild( box ); if ( onNo ) { onNo(); } } );
-		var yes = btn( yesLabel, 'zest-btn-primary', function () { parent.removeChild( box ); onYes(); } );
+		var yes = btn( yesLabel, 'zest-btn-primary zest-confirm-yes', function () { parent.removeChild( box ); onYes(); } );
 		row.appendChild( no );
 		row.appendChild( yes );
 		box.appendChild( row );
@@ -538,7 +538,8 @@
 			d.rows = 2;
 			q.value = '1'; q.inputMode = 'decimal';
 			r.value = '0'; r.inputMode = 'decimal';
-			[ [ 'Name', n ], [ 'Description', d ], [ 'Quantity', q ], [ 'Price of one', r ] ].forEach( function ( x ) {
+			if ( cfg().solo ) { n.placeholder = 'Fix the shelf'; r.value = ''; }
+			[ [ 'Name', n ], [ cfg().solo ? 'Description (optional)' : 'Description', d ], [ 'Quantity', q ], [ 'Price of one', r ] ].forEach( function ( x ) {
 				var l = h( 'label', '' );
 				l.appendChild( h( 'span', 'zest-label', x[ 0 ] ) );
 				l.appendChild( x[ 1 ] );
@@ -596,7 +597,7 @@
 			f.appendChild( ul );
 			var sizes = window.ZESTDocChanges ? window.ZESTDocChanges.sizes( f, doc, all(), changesKit() ) : null;
 			var why = h( 'input', 'zest-input' ); why.placeholder = 'Why (optional)'; why.maxLength = 300;
-			f.appendChild( why );
+			if ( ! cfg().solo ) { f.appendChild( why ); }   // whoever works alone has nobody to tell
 			var row = h( 'div', 'zest-action-row' );
 			var save = btn( 'Save', 'zest-btn-primary', function () {
 				var given = sizes ? sizes() : { sizes: {} };
@@ -643,7 +644,7 @@
 		}
 
 		draw();
-		return { count: count };
+		return { count: count, add: function () { if ( ! rights.add_remove ) { return false; } editing = true; draw(); addLine(); return true; } };
 	}
 
 	/** A line's amount, rounded as it is billed: to the cent, or to the whole unit of a currency without cents. */
@@ -675,6 +676,8 @@
 		if ( window.ZESTBook ) { window.ZESTBook.reload(); }
 	}
 
+	document.addEventListener( 'zjob_estimate_job', function () { if ( ! sheet ) { listsAgain(); } } );   // pressed on a list: that one is no longer open
+
 	/**
 	 * more: { said: words to show on it, bad: they say that something was not done, press: a button of "Where it stands" to
 	 * press, ready( est, out, done ): run once it is drawn, out the place under its lines, done( words ) draws it again,
@@ -687,14 +690,24 @@
 			if ( estimateSaved ) { estimateSaved = false; listsAgain(); }
 			if ( more && more.closed ) { more.closed(); }
 		} );
-		var body = s.body;
-		body.appendChild( h( 'div', 'zest-empty zest-loading', 'Loading…' ) );
+		var body = s.body, was = more && more.was;
+		if ( was ) {   // read again after a press: what stood there stays, out of reach, until the answer is in, and nothing jumps
+			while ( was.body.firstChild ) { body.appendChild( was.body.firstChild ); }
+			body.setAttribute( 'aria-busy', 'true' );
+			body.inert = true;
+			body.parentNode.scrollTop = was.at;
+		} else { body.appendChild( h( 'div', 'zest-empty zest-loading', 'Loading…' ) ); }
 		post( 'zest_line_edits_load', { id: id, have_map: haveMap() } ).then( function ( res ) {
 			if ( sheet !== s ) {   // closed meanwhile, or another one opened
 				if ( res && res.success && res.data.token ) { post( 'zest_drop_edit_token', { token: res.data.token } ); }
 				return;
 			}
 			body.innerHTML = '';
+			if ( was ) {
+				body.removeAttribute( 'aria-busy' );
+				body.inert = false;
+				if ( ! more.stay ) { body.parentNode.scrollTop = 0; }   // what was done is said at the top
+			}
 			if ( ! res || ! res.success ) {
 				if ( res && res.data && res.data.code === 'pv_test' && res.data.test ) { drawTest( body, res.data.test ); return; }
 				note( body, errText( res, 'This estimate could not be opened.' ), 'is-error' );
@@ -708,6 +721,9 @@
 			drawEstimate( s, id, number || ( d.paper && d.paper.number ) || '', d, more || {} );
 		} );
 	}
+
+	/** An opened estimate as it looks now, to stand there while it is read again. */
+	function asItIs( s ) { return { body: s.body.cloneNode( true ), at: s.body.parentNode.scrollTop }; }
 
 	function saidNote( host, more ) {
 		var n = note( host, more.said, 'zest-said' + ( more.bad ? ' is-error' : '' ) );
@@ -762,10 +778,13 @@
 	}
 
 	function drawEstimate( s, id, number, d, more ) {
-		var press = more.press, body = s.body, head = d.head || {}, S = window.ZESTSheet, own = d.paper || {};
+		var press = more.press, body = s.body, head = d.head || {}, S = window.ZESTSheet, own = d.paper || {}, at = d.state || {};
+		if ( at.alone && s.title ) {   // whoever works alone opens it as what it is by now
+			s.title.textContent = at.invoice && at.invoice.id ? 'Invoice #' + at.invoice.number : ( own.number || number ? 'Estimate #' + ( own.number || number ) : 'Estimate' );
+		}
 		if ( d.from === 'local' && head.billing !== false ) { note( body, 'This is the app\'s own copy: the billing system could not be read just now, or it has none.' ); }
 		if ( S && d.paper ) {
-			S.head( body, { to: own.to, number: own.number || number, date: own.date, reference: ( d.words || {} ).reference }, kit );
+			S.head( body, { to: own.to, number: at.alone && at.invoice && at.invoice.id ? '' : own.number || number, date: own.date, reference: ( d.words || {} ).reference }, kit );
 			if ( head.contact ) { body.appendChild( h( 'div', 'zest-line-meta', head.contact ) ); }
 		} else {
 			if ( head.customer ) { body.appendChild( h( 'div', 'zest-row-name', head.customer ) ); }
@@ -775,7 +794,7 @@
 		body.appendChild( person );
 		var dep = h( 'div', 'zest-dep' );
 		body.appendChild( dep );
-		depositCheck( dep, id );
+		depositCheck( dep, id, function ( words ) { done( words ); } );
 		var lines = h( 'div', 'zest-lines-part' );
 		body.appendChild( lines );
 		var said = h( 'div', '' );   // a change said in words, under the lines it is about
@@ -789,7 +808,7 @@
 			onSaved: function ( r ) {
 				if ( r.moved ) { return; }
 				estimateSaved = true;
-				openEstimate( id, number, { said: savedWords( r ) } );
+				openEstimate( id, number, { said: savedWords( r ), stay: more.todo === 'add', was: asItIs( s ) } );   // something was added before the invoice: that is the next button
 			},
 			beside: function ( bar ) {
 				if ( window.ZESTChange && d.may_say ) { bar.appendChild( btn( 'Change it with words', 'zest-btn-secondary', function () { said.innerHTML = ''; window.ZESTChange.open( said, est, kit, done ); } ) ); }
@@ -811,7 +830,7 @@
 			here: function () { return sheet === s; },
 			saved: function () { estimateSaved = true; },
 			/** Drawn afresh, with what was done in words. press: the next question, asked at once. stay: what was pressed stands under "Where it stands", so the words and the sheet stay there. */
-			reopen: function ( said, bad, press, stay ) { if ( sheet === s ) { openEstimate( id, number, { said: said, bad: bad, press: press, stay: stay } ); } else if ( estimateSaved ) { estimateSaved = false; listsAgain(); } }
+			reopen: function ( said, bad, press, stay ) { if ( sheet === s ) { openEstimate( id, number, { said: said, bad: bad, press: press, stay: stay, was: asItIs( s ) } ); } else if ( estimateSaved ) { estimateSaved = false; listsAgain(); } }
 		};
 		if ( S && d.state && d.customer ) { S.person( person, est, kit ); }
 		var told = S && d.state && more.stay && more.said ? saidNote( body, more ) : null;
@@ -828,7 +847,7 @@
 		if ( ! one ) { body.appendChild( acts ); body.appendChild( out ); }
 		var beside = h( 'div', 'zest-action-row zest-beside' );   // what another app can do with it puts its button here ("Send as job")
 		beside.setAttribute( 'data-estimate', id );
-		if ( one && ! d.state.accepted ) { beside.className += ' is-later'; }
+		if ( one && ( ! d.state.accepted || ( d.state.visit && d.state.visit.done ) ) ) { beside.className += ' is-later'; }   // before the yes it goes out first, and once the work is done the invoice comes first
 		body.appendChild( beside );
 		if ( one ) {
 			var rest = h( 'details', 'zest-original zest-more-ways' );
@@ -840,14 +859,18 @@
 		if ( more.ready ) { more.ready( est, said, done ); }
 		if ( S && d.state ) { S.more( body, est, kit, bar ); }
 		if ( d.changes && window.ZESTDocChanges ) { window.ZESTDocChanges.draw( body, d.changes, changesKit() ); }
-		if ( bar && ( more.stay || more.todo ) ) { bar.show( told ); }
-		if ( more.todo === 'bill' && bar ) { bar.press( '.zest-make-invoice, .zest-invoice-go' ); }
+		if ( bar && ( more.stay || ( more.todo && more.todo !== 'add' ) ) ) { bar.show( told ); }
+		if ( ( more.todo === 'bill' || more.todo === 'billnow' ) && bar ) { bar.press( '.zest-make-invoice, .zest-invoice-go' ); }
+		if ( more.todo === 'paid' && bar ) { bar.press( '.zest-pay-go' ); }
+		if ( more.todo === 'add' ) { editor.add(); }
+		if ( more.todo === 'ask' && bar ) { bar.press( '.zest-text-go, .zest-send-go' ); }   // the words stand ready, as a question
+		if ( more.todo === 'billnow' && bar ) { bar.press( '.zest-confirm-yes' ); }   // that was the question they just answered
 		if ( press && bar && ! bar.press( press ) && d.state.accepted ) { note( body, d.state.accepted + '.' ); }
 	}
 
 	/** What a save did, in one note: the changes, what became of the sizes, and whether the copy reads as it should. */
 	function savedWords( r ) {
-		return [ 'Saved. ' + ( r.summary || [] ).join( '; ' ), r.sizes, r.verify_note ].filter( Boolean ).join( ' ' );
+		return [ 'Saved. ' + ( r.summary || [] ).join( '; ' ) + ( r.invoice ? '.' : '' ), r.invoice, r.sizes, r.verify_note ].filter( Boolean ).join( ' ' );
 	}
 
 	function showCode( body, c ) {
@@ -869,11 +892,26 @@
 		body.appendChild( row );
 	}
 
-	function depositCheck( box, id ) {
+	function depositCheck( box, id, done ) {
 		post( 'zest_dep_check', { id: id } ).then( function ( res ) {
 			if ( ! res || ! res.success ) { return; }
 			var d = res.data;
+			if ( d.hint ) { box.className = 'zest-dep is-possible'; box.appendChild( h( 'div', 'zest-hint', d.hint ) ); return; }   // for one person, where nobody knows the place
 			if ( ! d.findings || ! d.findings.length ) { return; }
+			if ( d.one ) {   // one person: what it may be, and one press
+				box.className = 'zest-dep is-possible';
+				box.appendChild( h( 'div', 'zest-hint', d.one.says ) );
+				var put = btn( d.one.button, 'zest-btn-primary', function () {
+					put.disabled = true;
+					post( 'zest_dep_fix', { id: id, step: 'one' } ).then( function ( a ) {
+						if ( a && a.success ) { done( a.data.message ); return; }
+						put.disabled = false;
+						note( box, errText( a ), 'is-error' );
+					} );
+				} );
+				box.appendChild( put );
+				return;
+			}
 			box.className = 'zest-dep ' + ( d.sure ? 'is-sure' : 'is-possible' );
 			box.appendChild( h( 'div', 'zest-row-name', d.sure ? 'This asks a deposit over the limit' : 'This may ask a deposit over the limit' ) );
 			if ( d.limit ) { box.appendChild( h( 'div', 'zest-line-meta', d.limit ) ); }
@@ -1479,13 +1517,13 @@
 	/** The document view under the name other apps call: open({ kind, id, number, onClose({ saved }) }). */
 	window.ZESTBillingView = { open: function ( o ) { openDocument( o.kind === 'invoice' ? 'invoice' : 'estimate', { id: o.id || '', number: o.number || '' }, function ( saved ) { if ( o.onClose ) { o.onClose( { saved: saved } ); } } ); } };
 	window.ZESTDash = { openEstimate: openEstimate, openDocument: openDocument, kit: kit, _match: { key: matchKey, near: namesNearSame, order: matchOrder, upFront: matchUpFront, draw: drawMatches }, _cleanEmail: cleanEmail };
-	/** Another app opens one estimate: openApp( 'estimate-creator', { estimate_id: 7 } ). Its sheet comes up over this app's page; with do: 'send' where it stands, with do: 'bill' at its invoice. */
+	/** Another app opens one estimate: openApp( 'estimate-creator', { estimate_id: 7 } ). Its sheet comes up over this app's page; with do: 'send' where it stands, with do: 'bill' at its invoice, with do: 'paid' at a payment on it, with do: 'ask' at the words that ask the customer once more, with do: 'add' at a new line. */
 	document.addEventListener( 'zdz_app_launch', function ( e ) {
 		var d = ( e && e.detail ) || {};
 		var id = parseInt( ( d.options || {} ).estimate_id, 10 ) || 0;
 		if ( d.appId !== 'estimate-creator' ) { return; }
 		var todo = ( d.options || {} )[ 'do' ];
-		if ( id > 0 ) { setTimeout( function () { openEstimate( id, '', todo === 'bill' || todo === 'send' ? { todo: todo } : undefined ); }, 0 ); }
+		if ( id > 0 ) { setTimeout( function () { openEstimate( id, '', [ 'bill', 'paid', 'send', 'ask', 'add' ].indexOf( todo ) !== -1 ? { todo: todo } : undefined ); }, 0 ); }
 		// openApp( 'estimate-creator', { tab: 'new' } ): the day at the top of home leads to one of its lists.
 		var tab = String( ( d.options || {} ).tab || '' ), root = /^[a-z]{2,12}$/.test( tab ) ? document.querySelector( '.zest-w-tab[data-tab="' + tab + '"]' ) : null;
 		if ( root ) { root.click(); }

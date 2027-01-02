@@ -21,6 +21,8 @@
 .zdz-btn:active{transform:scale(.98)}
 .zdz-btn:focus-visible{outline:3px solid var(--sys-brand, #5150D6);outline-offset:2px}
 .zdz-btn[disabled],.zdz-btn[aria-disabled="true"]{opacity:.5;cursor:not-allowed;transform:none}
+/* A press the server is still thinking about, on a button that shows nothing of its own (zdz-kit.js, "presses"). */
+.zdz-heard.zdz-heard{opacity:.5;cursor:progress;transition:opacity .12s linear}
 .zdz-btn--primary{background:var(--sys-brand, #5150D6);color:var(--sys-text-brand,#FFFFFF)}
 .zdz-btn--primary:hover{background:var(--sys-brand-hover, #433FBD)}
 .zdz-btn--secondary{background:var(--sys-surface,#FFFFFF);color:var(--sys-text,#0F172A);border-color:var(--sys-border-strong,#CBD5E1)}

@@ -242,6 +242,45 @@ test( 'pressing a row opens the right thing, and a save reads the list again', a
 	assert.equal( t.opened.length, 3, 'this app\'s estimates open in its own editor; anything that is no id opens nothing' );
 } );
 
+test( 'for somebody who works alone an invoice opens in the app, where what was paid is written down', async () => {
+	const t = load( { answer: () => Promise.resolve( { ready: true, copy: true, rows: [ inv() ] } ), cfg: { solo: '1' } } ), here = [];
+	t.win.ZESTDash.openEstimate = ( id, number, more ) => here.push( [ id, more ] );
+	assert.ok( t._.invoiceHtml( inv( { id: 'own12', of: 5 } ) ).includes( 'data-inv="own12" data-of="5"' ) );
+	assert.ok( ! t._.invoiceHtml( inv( { id: 'own12', of: 0 } ) ).includes( 'data-of' ) );
+	assert.match( t._.invoiceHtml( inv( { id: 'own12', state: 'unpaid', unsent: true } ) ), /zest-badge">Not sent yet</, 'home says the same of it' );
+	assert.match( t._.invoiceHtml( inv( { id: 'own12', state: 'unpaid' } ) ), /zest-badge">Sent</ );
+	const panel = new El( 'div' );
+	t.B.invoices( panel );
+	await settle();
+	const press = ( a ) => panel.children[ 1 ].fire( 'click', pressed( a, '.zest-bk-row' ) );
+	press( { 'data-inv': 'own12', 'data-of': '5' } );
+	assert.deepEqual( [ here[ 0 ][ 0 ], t.opened.length ], [ 5, 0 ] );
+	here[ 0 ][ 1 ].closed();
+	assert.equal( t.asked.length, 2, 'and the list is read again when they come back' );
+	press( { 'data-inv': 'own12' } );
+	assert.equal( t.opened[ 0 ], 'https://example.com/?zest_inv=12', 'one that came from no estimate here is still its paper' );
+} );
+
+test( 'for somebody who works alone History is everything and what became of it, in their words', () => {
+	const { _ } = load( { cfg: { solo: '1' } } );
+	assert.deepEqual( _.estimateGroups( [ est() ] ).map( ( g ) => g[ 1 ] ), [ 'All', 'Said yes', 'Said no' ] );
+	assert.ok( _.inGroup( est( { open: false, st: 6 } ), 'accepted' ), 'a yes stays one when it has its invoice' );
+	assert.ok( _.inGroup( est( { open: false, st: 2, declined: true } ), 'declined' ) );
+	assert.equal( _.estimateSummary( { prices: true }, [ est(), est( { total: 50 } ) ], 'recent', '' ), '<strong>2 estimates</strong> &middot; $150.00' );
+	assert.deepEqual( [ _.estimates.state.view, _.invoices.state.view ], [ 'recent', 'owed' ] );
+} );
+
+test( 'what one person took off the lists is counted nowhere, and has its own place, from where it comes back', () => {
+	const { _ } = load( { cfg: { solo: '1' } } ), off = est( { id: 9, status: 'void', open: false, st: 5, word: 'Off the lists', total: 70 } );
+	const names = ( rows, on ) => _.estimateGroups( rows, on ).map( ( g ) => g[ 1 ] );
+	assert.deepEqual( [ names( [ est(), off ] ), names( [ est() ] ), names( [ est() ], 'void' ) ].map( ( n ) => n[ 3 ] ), [ 'Off the lists', undefined, 'Off the lists' ], 'there while there is one, or it is the one shown' );
+	assert.deepEqual( _.estimateGroups( [ off ] ).map( ( g ) => g[ 0 ] ).filter( ( g ) => _.inGroup( off, g ) ), [ 'void' ] );
+	assert.equal( _.estimateSummary( { prices: true }, [ est(), off ], 'recent', '' ), '<strong>1 estimate</strong> &middot; $100.00' );
+	assert.ok( ! _.estimateHtml( off, true ).includes( 'zest-fu-strip' ), 'nobody follows up on it' );
+	const team = load()._;
+	assert.ok( team.inGroup( off, 'recent' ) && ! team.estimateGroups( [ off ] ).some( ( g ) => g[ 0 ] === 'void' ), 'a team\'s list is as it was' );
+} );
+
 test( 'an invoice of the Document desk says so and opens there; what the list does not hold is said', () => {
 	const t = load(), { _ } = t;
 	assert.ok( _.invoiceHtml( inv( { id: 'deskd_ab12', desk: true, number: 'DESK-I-0110-ABCD' } ) ).includes( '<span class="zest-badge">Document desk</span>' ) );
@@ -285,7 +324,8 @@ test( 'where the desk can open over this window, it does, and the list is read a
 
 test( 'an empty invoice list says why', () => {
 	const { _ } = load();
-	const why = ( d ) => { _.invoices.state.data = d; const el = { sum: new El(), chips: new El(), foot: new El(), list: new El() }; el.chips.contains = () => false; _.invoices.state.els = el; _.invoices.draw(); return el.list.html; };
+	const say = ( _, d ) => { _.invoices.state.data = d; const el = { sum: new El(), chips: new El(), foot: new El(), list: new El() }; el.chips.contains = () => false; _.invoices.state.els = el; _.invoices.draw(); return el.list.html; }, why = ( d ) => say( _, d );
+	assert.match( say( load( { cfg: { solo: '1' } } )._, { ready: true, rows: [] } ), /No invoices yet\. Once a job is done, .*Make the invoice.* puts it here\./, 'one person is told how one comes there' );
 	assert.match( why( { ready: false, why: 'no_copy', rows: [] } ), /keeps no copy/ );
 	assert.match( why( { ready: false, why: 'read_failed', rows: [] } ), /could not be read just now/ );
 	assert.match( why( { ready: true, rows: [] } ), /No invoices yet/ );

@@ -246,8 +246,9 @@ test( 'Look opens the look-only sheet: what was made, and no follow-up', async (
 
 /* ── the open list ───────────────────────────────────────────────────── */
 
-async function list( { data, pv = false, followups = true } ) {
+async function list( { data, pv = false, followups = true, solo = '' } ) {
 	const page = new Page();
+	if ( solo ) { page.window.zestWidget.solo = solo; }
 	page.document.body.innerHTML = '<div id="zest-widget">' + ( pv ? HOLDERS : '' ) + LISTS + '</div>';
 	if ( pv ) { page.window.zestWidget.privacyView = '1'; page.load( 'privacy-view.js' ); }
 	if ( followups ) { page.window.ZESTFollowup = { decorate: ( el, d ) => { page.decorated = d; } }; }
@@ -286,6 +287,18 @@ test( 'with no other estimate they are still there; with none there is no group'
 	assert.equal( none.el.querySelector( '.zest-fu-tests' ), null );
 	const plain = await list( { data: { rows: [] }, followups: false } );
 	assert.equal( plain.el.textContent, 'Nothing here yet.' );
+} );
+
+test( 'one person finds the button that fills an empty list', async () => {
+	const { page, el } = await list( { data: { rows: [] }, followups: false, solo: '1' } );
+	assert.equal( el.textContent, 'No open estimates.New estimate' );
+	let pressed = 0;
+	const tab = page.document.createElement( 'button' );
+	tab.setAttribute( 'data-tab', 'new' );
+	tab.addEventListener( 'click', () => { pressed++; } );
+	page.document.getElementById( 'zest-widget' ).appendChild( tab );
+	el.querySelector( '[data-first]' ).fire( 'click' );
+	assert.equal( pressed, 1 );
 } );
 
 test( 'the account has them in its panel, never on the list, and the widget itself asks for nothing but the lists', async () => {

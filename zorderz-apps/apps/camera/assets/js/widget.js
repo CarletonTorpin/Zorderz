@@ -2817,6 +2817,15 @@
     return fd;
   }
 
+  // Which job the photo went to, where the server knew it by itself: said once for each job, not for each photo.
+  var jobSaid = '';
+  function sayJob(data) {
+    var words = (data && data.job_says) || '';
+    if (!words || words === jobSaid || jobContext() || typeof window.showToast !== 'function') return;
+    jobSaid = words;
+    window.showToast(words, 4000);
+  }
+
   // Upload one record. XMLHttpRequest, not fetch(): it reports upload progress,
   // and one of onload/onerror/ontimeout always fires, even on a stalled body, so
   // a request never sits forever. Resolves with resp.data on success; rejects
@@ -2923,6 +2932,7 @@
                 // opened the camera know which photo this was.
                 if (data && typeof data === 'object') data._capture_uid = claimed.capture_uid;
                 document.dispatchEvent(new CustomEvent('zcam_photo_saved', { detail: data }));
+                sayJob(data);
               });
             }).catch(function (err) {
               // The outcome and the lease's end in ONE write: a wait before the

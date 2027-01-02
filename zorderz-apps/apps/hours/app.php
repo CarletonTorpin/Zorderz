@@ -8,7 +8,7 @@
  *   person sets the time they finished -- the app never makes one up. Door-hanger walks start and stop the clock by
  *   themselves. Everyone sees their own hours, simply; the admin tier sees everyone's, against the standard hours, with
  *   how much of each stretch the app's own record backs up, and sets the standard hours and the business's rules.
- * Version:     1.2.0
+ * Version:     1.3.0
  * Author:      Zorderz
  * License:     GPL-2.0-or-later
  * License URI: https://www.gnu.org/licenses/gpl-2.0.html
@@ -47,7 +47,7 @@ if ( ! defined( 'ABSPATH' ) ) {
 }
 require_once dirname( __DIR__, 2 ) . '/class-loader.php';
 
-define( 'ZHR_VERSION', '1.2.0' );
+define( 'ZHR_VERSION', '1.3.0' );
 define( 'ZHR_DB_VERSION', '1.0.0' );
 define( 'ZHR_APP_ID', 'hours' );
 define( 'ZHR_FILE', __FILE__ );
@@ -66,6 +66,7 @@ zdz_app_file( ZHR_DIR . 'includes/class-zhr-collect.php' );
 zdz_app_file( ZHR_DIR . 'includes/class-zhr-parse.php' );
 zdz_app_file( ZHR_DIR . 'includes/class-zhr-rest.php' );
 zdz_app_file( ZHR_DIR . 'includes/class-zhr-bridge.php' );
+zdz_app_file( ZHR_DIR . 'includes/class-zhr-by-job.php' );   // one person's jobs keep their hours
 zdz_app_file( ZHR_DIR . 'includes/class-zhr-forgot.php' );
 zdz_app_file( ZHR_DIR . 'includes/class-zhr-pack.php' );
 zdz_app_file( ZHR_DIR . 'includes/class-zhr-dotplot-source.php' );   // what Dot Plot may show of hours
@@ -324,6 +325,7 @@ add_action(
 		ZHR_REST::init();
 		ZHR_Collect::init();
 		ZHR_Bridge::init();
+		ZHR_By_Job::init();
 		ZHR_Forgot::init();
 	},
 	20
@@ -396,6 +398,8 @@ function zhr_enqueue_app( $user_id ) {
 			'userId'       => (int) $user_id,
 			'userName'     => $u ? $u->display_name : '',
 			'isAdmin'      => $admin ? '1' : '',
+			'solo'         => ZHR_By_Job::may( (int) $user_id ) ? '1' : '',   // nobody else is here: no choice of a person, and nothing for an office
+			'byJob'        => ZHR_By_Job::state(),
 			'people'       => $people,
 			'weekStart'    => (int) $s['week_start'],
 			'askLocation'  => $s['ask_location'] ? '1' : '',

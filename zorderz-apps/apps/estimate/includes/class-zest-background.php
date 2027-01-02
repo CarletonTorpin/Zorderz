@@ -104,7 +104,7 @@ class ZEST_Background {
 			wp_send_json_error( array( 'message' => 'Not allowed.' ), 403 );
 		}
 		$uid   = get_current_user_id();
-		$text  = isset( $_POST['text'] ) ? sanitize_textarea_field( wp_unslash( $_POST['text'] ) ) : '';
+		$text  = isset( $_POST['text'] ) ? sanitize_textarea_field( ZEST_Any_Words::mails( (string) wp_unslash( $_POST['text'] ) ) ) : ''; // phpcs:ignore WordPress.Security.ValidatedSanitizedInput.InputNotSanitized -- sanitize_textarea_field() around it: mails() only keeps an address in pointed brackets from being cut out as a tag
 		$imgs  = ZEST_Estimate_Photos::to_read( isset( $_POST['images'] ) ? (array) wp_unslash( $_POST['images'] ) : array(), $uid ); // phpcs:ignore WordPress.Security.ValidatedSanitizedInput.InputNotSanitized -- every address goes through esc_url_raw() there, and only the person's own photos are kept
 		if ( null === $imgs ) {
 			wp_send_json_error( array( 'message' => ZEST_Estimate_Photos::not_theirs() ) );

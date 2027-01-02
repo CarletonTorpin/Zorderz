@@ -197,3 +197,29 @@ test('a new line stands above the lines the business ends with, and each box ope
   const box = e.p.$('.zest-doc-lines').children;
   assert.equal([...box].findIndex((n) => /zest-confirm/.test(n.className)), 3, 'under Delivery');
 });
+
+test('before the invoice: it opens at a new line, asks nobody why, and goes on to where the invoice is made', async () => {
+  const sent = [], STATE = { word: 'Accepted', approved: 'yes', sent_on: '1/5/2027', accepted: 'Accepted 1/5/2027', email: '', needs_email: false, own_mail: true, by_text: true, tel: '701 555 0144', alone: true, invoice: { id: 0, number: '', url: '' }, fp: 'f', may: { approve: true, send: true, invoice: true, person: true } };
+  const answers = {
+    zest_line_edits_load: { token: 't', base: 'b', from: 'local', rights: { text: true, qty: true, price: true, add_remove: true }, lines: [{ name: 'Repair visit', description: '', qty: 1, rate: 95 }], head: { total: 95, billing: false }, paper: { number: 'EST-0001', to: ['Sam Example'] }, customer: { print: 'p', boxes: { name: 'Sam Example' } }, state: STATE },
+    zest_line_edits_save: { summary: ['Line 2 added: Oil the hinges'], invoice: 'Invoice #1001 comes to $110.00 now.' }, zest_deposit_check: { findings: [] },
+  };
+  const p = page({ globals: { zdzData: STATES, zestWidget: { ajaxurl: '/ajax', nonce: 'n', solo: '1' }, fetch: async (url, o) => { const f = Object.fromEntries(o.body); sent.push(f); return { text: async () => JSON.stringify({ success: true, data: answers[f.action] || {} }) }; } } });
+  p.run('zorderz/assets/js/zdz-kit.js').run('zorderz-apps/apps/estimate/assets/js/sheet.js').run('zorderz-apps/apps/estimate/assets/js/doc-changes.js').run('zorderz-apps/apps/estimate/assets/js/dashboard.js');
+  p.doc.dispatchEvent(new p.win.CustomEvent('zdz_app_launch', { detail: { appId: 'estimate-creator', options: { estimate_id: 7, do: 'add' } } }));
+  await p.after(30);
+  const press = async (w) => { const b = p.$$('button').filter((x) => x.textContent === w).pop(); assert.ok(b, 'a button "' + w + '"'); b.click(); await p.after(10); };
+  const boxes = p.$$('.zest-confirm input');
+  assert.deepEqual([boxes[0].placeholder, boxes[1].value, boxes[2].value], ['Fix the shelf', '1', ''], 'the box for a new line stands open, and no price is made up');
+  boxes[0].value = 'Oil the hinges';
+  boxes[2].value = '15';
+  await press('Add it');
+  await press('Review & save (1)');
+  assert.equal(p.$$('.zest-confirm input').length, 0, 'nobody else reads why');
+  await p.after(800);
+  await press('Save');
+  await p.after(30);
+  assert.equal(JSON.parse(sent.find((f) => f.action === 'zest_line_edits_save').changes)[0].name, 'Oil the hinges');
+  const all = p.$('.zest-sheet').textContent.replace(/\u00a0/g, ' ');
+  assert.match(all, /Saved\. Line 2 added: Oil the hinges\. Invoice #1001 comes to \$110\.00 now\.\s*Where it stands/, 'and that is where it goes on');
+});

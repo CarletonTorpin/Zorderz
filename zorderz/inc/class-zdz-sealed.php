@@ -14,6 +14,7 @@
  *   seal( $kind, $code, $scope ) one code into the vault -> its id (0 when it could not be kept).
  *   open( $id, $uid )           the code, for an allowed person only. Every opening is logged first (no log row, no
  *                               code); refusals are logged once per person, code and reason every 10 minutes.
+ *   apart( $text )              [ the words without any code, [ each code with the words that say what it opens ] ].
  *   why_not( $id, $uid )        '' when $uid may open it now, else the reason. Never opens anything.
  *   info( $id, $uid )           kind, scope, date, may_open: what a screen shows beside "Show code". Never the code.
  *   show_script()               puts the "Show code" script on the page of an app that lists codes.
@@ -961,7 +962,7 @@ class ZDZ_Sealed {
 	const BARE_MARK = '(entry|entrance|security|panel|keyless\s+entry)';
 
 	/** What a number is when it is not a code: units, money (the sign may stand behind: "140 €", "140,00 kr"), times right after it. */
-	const UNIT_AFTER = '/^(?:\s*(?:x|×|by)\s*\d|(?:[.,]\d\d)?\s*(?:\p{Sc}|(?:kr|zł|kč|lei|chf|eur|usd|gbp)(?![\p{L}\d]))|\s*["\x{201D}\x{2033}](?![A-Za-z])|\s*\'(?![sd]\b)|\.\d|,\d{3}\b|\s*-?\s*(?:ft|feet|foot|in|inch|inches|mm|cm|sq|sqft|sf|lbs?|gal|gallons|mi|miles|yrs?|years?|am|pm|a\.m|p\.m|hrs?|hours?|mins?|minutes|dollars|bucks|each|ea|total|wide|tall|high|long|deep|watts?|volts?|psi|rpm|sq\.?\s*ft|car|cars|units|pcs|pieces|panels|doors|windows)\b)/iu';
+	const UNIT_AFTER = '/^(?:\s*(?:x|×|by)\s*\d|(?:[.,]\d\d)?\s*(?:\p{Sc}|(?:kr|zł|kč|lei|chf|eur|usd|gbp)(?![\p{L}\d]))|\s*["\x{201D}\x{2033}](?![A-Za-z])|\s*\'(?![sd]\b)|\.\d|,\d{3}\b|\s*-?\s*(?:ft|feet|foot|in|inch|inches|mm|cm|sq|sqft|sf|lbs?|gal|gallons|mi|miles|yrs?|years?|am|pm|a\.m|p\.m|hrs?|hours?|mins?|minutes|dollars|bucks|each|ea|total|wide|tall|high|long|deep|watts?|volts?|psi|rpm|sq\.?\s*ft|lin(?:ear|eal)?\.?\s*(?:ft|feet|foot)|lf|cu(?:bic)?\.?\s*(?:yards?|yds?|feet|ft)|yards|yds|car|cars|units|pcs|pieces|panels|doors|windows)\b)/iu';
 
 	/**
 	 * What a number is when the words just before it say so: money, a document, a unit, a product, a year, a phone.
@@ -1251,8 +1252,8 @@ class ZDZ_Sealed {
 		$sb     = self::sent_before( $text, $start );
 		$quoted = (bool) preg_match( '/["\'\x{201C}\x{2018}]\s*$/u', $before ) // "4821" is quoted, not 48 inches
 			|| 1 === preg_match_all( '/(?<![\w\'])\'(?=\w)/', $sb ) % 2 || 1 === preg_match_all( '/(?<!\w)["\x{201C}](?=\w)/u', $sb ) % 2; // 'its 7 7 3 1'
-		if ( preg_match( '/\$\s*$/', $before ) || ( ! $quoted && ( preg_match( self::UNIT_AFTER, $after ) || self::trade_after( $after ) ) ) || preg_match( '/^\s*:\d\d/', $after ) ) {
-			return true; // "$1450", "1450 sq ft", "12x24", "96.5", "1,240", "1700 hours", "7:30", "2 floor lamps" (a trade word)
+		if ( preg_match( '/(?:\$|\xE2\x82\xAC|\xC2\xA3|\xC2\xA5|\xE2\x82\xB9)\s*$/', $before ) || ( ! $quoted && ( preg_match( self::UNIT_AFTER, $after ) || self::trade_after( $after ) ) ) || preg_match( '/^\s*:\d\d/', $after ) ) {
+			return true; // "$1450" (or with the sign of the euro, the pound, the yen or the rupee), "1450 sq ft", "12x24", "96.5", "1,240", "1700 hours", "7:30", "2 floor lamps" (a trade word)
 		}
 		if ( preg_match( '/^[A-Za-z]/', $after ) && preg_match( '/\d$/', substr( (string) $text, $start, $end - $start ) ) ) {
 			return true; // "220v", "4821abc": the number is part of a word
@@ -1295,6 +1296,9 @@ class ZDZ_Sealed {
 		}
 		if ( false !== strpos( (string) $code, ',' ) ) {
 			return true; // "2,480" said with no code word: an amount
+		}
+		if ( 1 === preg_match( '/^\d{5}$/', $digits ) && preg_match( '/^[\s,.]+(?:(?:the|my|our|back|front|side|rear|main|pool)\s+)*(?:gate|garage|door|alarm|entrance|lock|padlock|buzzer|intercom)\b(?!\s*-?\s*(?:codes?|pin|combo|number|#)(?!\W*(?:is\W+)?[#*]?\d))/i', $after ) && preg_match( '/(?<![A-Za-z])(?:(?-i:A[KLRZ]|C[AOT]|D[CE]|FL|GA|HI|I[ADLN]|K[SY]|LA|M[ADEINOST]|N[CDEHJMVY]|O[HKR]|PA|RI|S[CD]|T[NX]|UT|V[AT]|W[AIVY])|nd|sd|mn|wi|mt|wy|tx|nm|az|nv|ut|ks|ne|ia|ky|tn|ga|fl|nc|sc|va|wv|md|nj|ny|ct|ri|vt|nh|ak|ar|ms|mi|il|wa|ca|dc)\.?,?\s+$/', $before ) ) {
+			return true; // "14 Elm St, Fargo, ND 58102 gate won't close": a state in front of it and the gate itself behind it, a ZIP code
 		}
 		$pc = self::lists()['postcode'];
 		if ( null !== $pc && preg_match( '/' . $pc['digits'] . '/D', $digits ) && preg_match( '/(?:^|[.;\n]\s*|' . ( '' !== $pc['region'] ? '\b(?:' . $pc['region'] . ')\W*|' : '' ) . ',\s*|\b' . self::STREET . '\W*)$/', $before ) ) {
@@ -1446,6 +1450,17 @@ class ZDZ_Sealed {
 		}, (string) $text );
 	}
 
+	/** A phone number written out in full, with its area code: no gate has a code that long. */
+	const PHONE = '(?:\+?1[-. ])?(?:\([2-9]\d\d\) ?|[2-9]\d\d[-. ]?)[2-9]\d\d[-. ]?\d{4}|0\d{1,4}[- ]\d{3,4}[- ]\d{3,4}';
+
+	/** $text without such numbers ("fix the gate 701 555 0133"), same length. Right behind "code", "pin", "enter", or a colon it stays for the reader. */
+	private static function without_phones( $text ) {
+		return (string) preg_replace_callback( '/(?<![\d#*])(?:' . self::PHONE . ')(?![\d#*])/', static function ( $m ) use ( $text ) {
+			list( $is, $at ) = $m[0];
+			return preg_match( '/\b(?:codes?|pin|pass\w*|combo\w*|combination|key\s*-?\s*pad|lock\s*-?\s*box|alarm|enter|punch|press|dial|type|use|hit)\b[^.\n\d]{0,16}$|[:=]\s*$/i', substr( $text, max( 0, $at - 32 ), min( 32, $at ) ) ) ? $is : str_repeat( "\x02", strlen( $is ) );
+		}, $text, -1, $n, PREG_OFFSET_CAPTURE );
+	}
+
 	/** Every code in $text: [[start, end, kind, code], ...] in order, never overlapping (offsets in $text). Holds codes. */
 	private static function scan( $text ) {
 		$orig = (string) $text;
@@ -1456,6 +1471,7 @@ class ZDZ_Sealed {
 		$text  = self::unswap( self::unscore( $text ) ); // "gate_code: 4821" (a record's field), "gtae 4821": same length
 		// a row of more digits than a code can have (16) is none, and reading it at every place costs its square: blanked, same length
 		$text  = (string) preg_replace_callback( '/[0-9#*]{33,}/', static function ( $m ) { return str_repeat( "\x02", strlen( $m[0] ) ); }, $text );
+		$text  = self::without_phones( $text );
 		self::$public = self::public_numbers( $text );
 		if ( ! self::has_number( $text ) ) {
 			return array(); // the gate might_have_code() shares: no number, written or spoken, no code
@@ -2013,6 +2029,33 @@ class ZDZ_Sealed {
 
 	public static function has_code( $text ) {
 		return (bool) self::scan( $text );
+	}
+
+	/**
+	 * "Sink drips, the gate code is 4821": the words without any code, and each code with the words that say what it opens. For a page
+	 * that keeps the two in different places. Nothing is kept here.
+	 *
+	 * @return array{0:string,1:string[]}
+	 */
+	public static function apart( string $words ): array {
+		$hits = array();
+		foreach ( self::find( $words ) as $hit ) {
+			$last = count( $hits ) - 1;
+			if ( $last >= 0 && 1 === preg_match( '/\A[\s,;\/]*(?:(?:or|and|then)\s+)?\z/i', substr( $words, $hits[ $last ][1], (int) $hit[0] - $hits[ $last ][1] ) ) ) {
+				$hits[ $last ][1] = (int) $hit[0] + (int) $hit[1];   // "4821 or 4822"
+				continue;
+			}
+			$hits[] = array( (int) $hit[0], (int) $hit[0] + (int) $hit[1] );
+		}
+		$codes = array();
+		$side  = '(?:(?:the|my|our|front|back|side|rear|main|pool|garage|community|entry|entrance|access|use|enter|press|dial|punch(?:\s+in)?|with|code|and)\s+)*';
+		foreach ( array_reverse( $hits ) as list( $a, $b ) ) {
+			$a = preg_match( '/(?<![A-Za-z\d])' . $side . '\z/i', substr( $words, 0, $a ), $m ) ? $a - strlen( $m[0] ) : $a;
+			$b = preg_match( '/\A#?(?:\s+(?:(?:is|for|on|at|opens?|to)\s+)?(?:(?:the|open)\s+)*(?:(?:front|back|side|rear|main)\s+)?(?:gate|entrance|lock\s?box|key\s?(?:pad|box|safe)|alarm|door|code)(?![A-Za-z]))?/i', substr( $words, $b ), $m ) ? $b + strlen( $m[0] ) : $b;
+			array_unshift( $codes, trim( (string) preg_replace( '/\A(?:(?:and|the|my|our)\s+)+/i', '', trim( substr( $words, $a, $b - $a ) ) ) ) );
+			$words = rtrim( substr( $words, 0, $a ), " \t,;" ) . ( '' !== trim( substr( $words, $b ), " \t\r\n,;." ) ? ', ' . preg_replace( '/\A[\s,;]*(?:and\s+)?/i', '', substr( $words, $b ) ) : '' );
+		}
+		return array( $codes ? trim( $words, " \t,;" ) : $words, $codes );
 	}
 
 	/**

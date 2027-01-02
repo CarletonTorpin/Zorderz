@@ -398,6 +398,72 @@
     return out;
   }
 
+  // ------------------------------------------------------------------------------------------------ presses
+
+  /*
+   * What a press can be sure of, in every app, without the app doing anything for it:
+   *   It is heard at once. Most buttons show that themselves: busy(), another view, a layer. Where nothing has changed
+   *     after a moment and the server is being asked, the button is dimmed until the answer is in.
+   *   It is for what stood there when the finger came down. Many people press twice. Where the first press brought
+   *     something new under the finger (a sheet, its dark edge, another button), the second one is not for that. The same
+   *     button drawn again, such as "Next", takes every press.
+   */
+  var HEARD_MS = 140, ASKS_MS = 120, TWICE_MS = 450, PLACE = 24, CONTROL = 'button, a, summary, label, select, input, textarea, [role="button"], [role="tab"]';
+  var press = null;
+
+  /** What a thing is called where it stands: by its words, and a picture or an edge without any by its class. */
+  function called(n) { var words = String(n.textContent || '').trim().slice(0, 80) || n.getAttribute('aria-label') || ''; return n.nodeName + (words ? ' ' + words : '.' + n.getAttribute('class')); }
+  function looks(n) { return [n.textContent, n.getAttribute('class'), !!n.disabled, n.getAttribute('aria-busy')].join('|'); }
+  /** One and the same thing to press: itself, what it is made of, or a label and its box (one press on a label is two events). */
+  function same(a, b) { return a === b || a.contains(b) || b.contains(a) || a.control === b || b.control === a; }
+
+  w.addEventListener('click', function (e) {
+    if (!e.isTrusted || !e.target || !e.target.closest) { return; }   // a script's own click() is nobody's finger
+    var b = e.target.closest(CONTROL) || e.target, was = press, finger = e.detail > 0;
+    if (finger && was && was.finger && e.timeStamp - was.at < TWICE_MS && Math.abs(e.clientX - was.x) < PLACE && Math.abs(e.clientY - was.y) < PLACE && !same(was.b, b) && was.called !== called(b)) {
+      e.preventDefault();
+      e.stopImmediatePropagation();
+      return;
+    }
+    press = { b: b, at: e.timeStamp, came: Date.now(), finger: finger, x: e.clientX, y: e.clientY, called: called(b), asks: 0, looks: b.matches('button:not([role="tab"]), [role="button"]') ? looks(b) : '' };
+  }, true);
+
+  /** A request begins. When it is the last press that asks: what to call when its answer is in. */
+  function heard() {
+    var p = press, over = false;
+    if (!p || !p.looks || Date.now() - p.came > ASKS_MS) { return null; }
+    if (!p.asks++) { setTimeout(function () { if (p.asks > 0 && looks(p.b) === p.looks) { p.b.classList.add('zdz-heard'); } }, HEARD_MS); }
+    return function () { if (!over) { over = true; if (!--p.asks) { p.b.classList.remove('zdz-heard'); } } };
+  }
+
+  if (typeof w.fetch === 'function') {
+    var ask = w.fetch;
+    w.fetch = function () {
+      var end = heard(), answer = ask.apply(w, arguments);
+      if (end && answer && answer.then) { answer.then(end, end); }
+      return answer;
+    };
+  }
+
+  // ------------------------------------------------------------------------------------------------ pasted words
+
+  /*
+   * A number copied from a phone's contacts brings marks along that nobody sees, and spaces that do not break: it looks like a
+   * number, and is none to any app. They go as the words come in. What joins letters or an emoji stays, and so does every mark of
+   * words that are written from right to left.
+   */
+  function seen(s) { return /[\u0590-\u08ff\ufb1d-\ufefc]/.test(s) ? String(s) : String(s).replace(/[\u00ad\u200b\u200e\u200f\u202a-\u202e\u2060-\u2069\ufeff]/g, '').replace(/[\u00a0\u2000-\u200a\u202f\u205f\u3000]/g, ' ').replace(/[\u2010-\u2012]/g, '-'); }
+
+  d.addEventListener('paste', function (e) {
+    var n = e.target, words = e.clipboardData && e.clipboardData.getData ? e.clipboardData.getData('text') : '', clean = seen(words);
+    if (e.defaultPrevented || clean === words || !n || (n.tagName !== 'INPUT' && n.tagName !== 'TEXTAREA') || n.readOnly || n.disabled || typeof n.selectionStart !== 'number' || !n.setRangeText) { return; }
+    e.preventDefault();
+    if (n.tagName === 'INPUT') { clean = clean.replace(/\s*[\r\n]+\s*/g, ' '); }
+    if (d.execCommand && d.execCommand('insertText', false, clean)) { return; }   // the browser's own way: it can be taken back, and it tells the page
+    n.setRangeText(clean, n.selectionStart, n.selectionEnd, 'end');
+    n.dispatchEvent(new w.Event('input', { bubbles: true }));
+  });
+
   // ------------------------------------------------------------------------------------------------ loading
 
   function loadingHtml(label) {
@@ -478,6 +544,7 @@
   // ------------------------------------------------------------------------------------------------ sheet
 
   var sheets = [];   // open sheets, newest last
+  var ONCE_MS = 3000;
   var sheetSeq = Date.now();   // never a number of the page as it was before a reload: its entries are still in the history
   var ownPop = false; // true when there is no shell (wp-admin inside the app): the kit listens to Back itself
   var skipOwn = 0;
@@ -696,6 +763,13 @@
       panel.appendChild(foot);
     }
 
+    // Asked for twice within a moment (two presses, and both got their answer): one question, and the one that stands there is it.
+    var asks = (opts.title || opts.label || '') + '|' + body.textContent, there = sheets[sheets.length - 1];
+    if (there && there._asked && there._asked.is === asks && Date.now() - there._asked.at < ONCE_MS) {
+      if (typeof opts.onClose === 'function') { there.closed.then(opts.onClose); }
+      return there;
+    }
+
     root.appendChild(backdrop);
     root.appendChild(panel);
     (opts.mount || d.body).appendChild(root);
@@ -716,6 +790,7 @@
       closed: new Promise(function (r) { resolveClosed = r; }),
       _pushed: false,
       _dismissible: dismissible,
+      _asked: { is: asks, at: Date.now() },
       saved: typed.clear,
       typed: typed.any,
       /** Must it ask before it goes? Then it does, and says true. */

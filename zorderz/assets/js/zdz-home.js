@@ -83,6 +83,12 @@
       card.appendChild(b);
     });
     box.appendChild(card);
+    var mine = window.zdzData && zdzData.mine;   // tried somewhere else before: the file they took along answers all of it
+    if (mine && window.ZDZMine) {
+      var file = btn(mine.text.bringAsk, 'quiet', function () { window.ZDZMine.bring(); });
+      file.classList.add('zdz-ask-file');
+      box.appendChild(file);
+    }
   }
 
   /* ------------------------------------------------------------ the day */
@@ -93,26 +99,36 @@
     return T.next + ' ' + day + ', ' + v.time;
   }
 
-  function visitCard(v, later) {
+  function visitCard(v, later, after) {
     var card = el('div', 'zdz-day-card zdz-day-visit');
     card.appendChild(el('div', 'zdz-day-when', when(v)));
     card.appendChild(el('h3', '', v.name || v.what));
     if (v.name && v.what) { card.appendChild(el('p', 'zdz-day-sub', v.what)); }
     if (v.address) { card.appendChild(el('p', 'zdz-day-sub', v.address)); }
     var row = el('div', 'zdz-day-acts');
-    if (v.act && !v.started) {
-      row.appendChild(btn(v.act.label, 'primary', function (b) {
-        ui().busy(b, function () { return ui().ajax(v.act.action, v.act.data); }).then(function () { load(true); }, function (e) { say((e && e.message) || T.failed); });
+    var act = v.act && !v.started && !(H.alone && v.near !== 'today') ? v.act : null;   // nobody starts Monday's work from here on a Friday: that is one press further, on the job
+    if (act) {
+      row.appendChild(btn(act.label, 'primary', function (b) {
+        ui().busy(b, function () { return ui().ajax(act.action, act.data); })
+          .then(function () { load(true); if (act.did) { d.dispatchEvent(new CustomEvent(act.did, { detail: { job: v.job } })); } }, function (e) { say((e && e.message) || T.failed); });
       }));
     }
     var then = v.started && v.then && v.then.label ? v.then : null;   // it is going on: what comes next is to finish it
     if (then) { row.appendChild(btn(then.label, 'primary', function () { open(v.app, then.open); })); }
-    row.appendChild(btn(T.open, then || (v.act && !v.started) ? 'secondary' : 'primary', function () { open(v.app, v.open); }));
+    row.appendChild(btn(T.open, then || act ? 'secondary' : 'primary', function () { open(v.app, v.open); }));
     if (v.address && typeof window.zdzMapsUrl === 'function') {
       row.appendChild(link(T.directions, window.zdzMapsUrl(v.address, { directions: true }), true));
     }
     if (v.phone) { row.appendChild(link(T.call, 'tel:' + String(v.phone).replace(/[^\d+*#,;]/g, ''))); }
     card.appendChild(row);
+    (after || []).forEach(function (n) {   // what follows, in a line each
+      var b = el('button', 'zdz-day-after');
+      b.type = 'button';
+      b.appendChild(el('span', 'zdz-day-sub', (n.near === 'today' ? '' : n.day + ', ') + n.time));
+      b.appendChild(el('span', '', n.name));
+      b.addEventListener('click', function () { open(n.app, n.open); });
+      card.appendChild(b);
+    });
     if (later > 0) { card.appendChild(el('p', 'zdz-day-sub zdz-day-later', String(T.later).replace('%d', later))); }
     return card;
   }
@@ -144,7 +160,10 @@
     b.type = 'button';
     b.appendChild(el('span', '', n.text));
     b.appendChild(icon('chevron-right'));
-    b.addEventListener('click', function () { open(n.app, n.open); });
+    b.addEventListener('click', function () {
+      if (n.event) { d.dispatchEvent(new CustomEvent(n.event, { detail: n.open || {} })); return; }   // the app answers right here, over home
+      open(n.app, n.open);
+    });
     return b;
   }
 
@@ -225,19 +244,36 @@
     box.innerHTML = '';
     var first = steps(day.steps);
     var fresh = first && first.classList.contains('zdz-day-start');   // before the first estimate there is no calendar to speak of
-    if (day.visit) { box.appendChild(visitCard(day.visit, day.later)); } else if (!fresh) { box.appendChild(freeCard()); }
+    if (day.visit) { box.appendChild(visitCard(day.visit, day.later, day.after)); } else if (!fresh) { box.appendChild(freeCard()); }
+    if (H.alone) {   // what somebody comes to begin stands right under what is next: an estimate, and what an app adds ("Book a visit"), which it opens itself on its event
+      var starts = el('div', 'zdz-day-starts');
+      if (has('estimate-creator')) { starts.appendChild(btn(T.newOne, 'primary zdz-day-new', function () { open('estimate-creator', { tab: 'new' }); })); }
+      (day.buttons || []).forEach(function (b) { starts.appendChild(btn(b.label, 'secondary zdz-day-new', function () { d.dispatchEvent(new CustomEvent(b.event, { detail: {} })); })); });
+      if (starts.children.length) { box.appendChild(starts); }
+    }
     var world = clockNote(day.steps);
     if (world) { box.appendChild(world); }
-    (day.notes || []).forEach(function (n) { box.appendChild(note(n)); });
+    var todo = day.notes || [], show = Math.min(3, todo.length);   // the most pressing ones; the rest a press away
+    todo.slice(0, show).forEach(function (n) { box.appendChild(note(n)); });
+    if (todo.length > show) {
+      var rest_ = btn(String(T.moreNotes).replace('%d', todo.length - show), 'quiet', function () {
+        todo.slice(show).forEach(function (n) { box.insertBefore(note(n), rest_); });
+        box.removeChild(rest_);
+        icons();
+      });
+      rest_.classList.add('zdz-day-more');
+      box.appendChild(rest_);
+    }
     if ((day.tiles || []).length) {
       var row = el('div', 'zdz-day-tiles');
       day.tiles.forEach(function (t) { row.appendChild(tile(t)); });
       box.appendChild(row);
     }
-    if (has('estimate-creator')) {
+    if (!H.alone && has('estimate-creator')) {
       box.appendChild(btn(T.newOne, 'primary zdz-btn--block zdz-day-new', function () { open('estimate-creator', { tab: 'new' }); }));
     }
     if (first) { box.appendChild(first); }
+    if (window.ZDZMine) { window.ZDZMine.strip(day.built); }
     icons();
   }
 
@@ -265,7 +301,7 @@
     plate.style.color = app.ink || '#fff';
     plate.appendChild(icon(app.icon || 'square'));
     words.appendChild(el('span', 'zdz-app-name', typeof window.zdzNameText === 'function' ? window.zdzNameText(app.nm) : app.nm));
-    words.appendChild(el('span', 'zdz-day-sub', a.needs ? String(T.needs).replace('%s', a.needs) + '.' : (app.desc || '')));
+    words.appendChild(el('span', 'zdz-day-sub', a.needs ? String(T.needs).replace('%s', a.needs) + '.' : (a.says || app.desc || '')));
     l.appendChild(plate);
     l.appendChild(words);
     l.appendChild(box);
@@ -283,7 +319,11 @@
       rows.forEach(function (a) { body.appendChild(appRow(a, byId[a.id])); });
     };
     var list = (H.list || []).filter(function (a) { return byId[a.id]; });
-    group(T.ready, list.filter(function (a) { return !a.team && !a.needs; }).sort(function (a, b) { return (a.start || 99) - (b.start || 99); }));
+    var ready = list.filter(function (a) { return !a.team && !a.needs; }).sort(function (a, b) { return (a.start || a.place || 99) - (b.start || b.place || 99); });
+    if (H.alone) {   // whoever presses "Add apps" looks for what is not there yet
+      group(T.canAdd, ready.filter(function (a) { return !a.on; }));
+      group(T.onNow, ready.filter(function (a) { return a.on; }));
+    } else { group(T.ready, ready); }
     group(T.connect, list.filter(function (a) { return !a.team && a.needs; }));
     group(T.forTeam, list.filter(function (a) { return a.team; }));
     var day = el('label', 'zdz-app-row zdz-app-row--day'), dayBox = el('input'), dayWords = el('span', 'zdz-app-words');
@@ -294,7 +334,7 @@
     dayWords.appendChild(el('span', 'zdz-day-sub', T.dayTopSays));
     day.appendChild(dayWords);
     day.appendChild(dayBox);
-    body.insertBefore(day, body.children[1] || null);
+    if (H.alone) { body.appendChild(day); } else { body.insertBefore(day, body.children[1] || null); }
     if (H.alone) {   // the question is asked once; this is the way back from "Just me"
       var hired = btn(T.hired, 'secondary', function (b) {
         ui().busy(b, function () { return rest('/choice', { who: 'team' }); }).then(function () { say(T.saved); window.location.reload(); }, function () { say(T.failed); });
@@ -308,7 +348,7 @@
       return rest('/apps', { apps: apps, day: dayBox.checked }).then(function () { say(T.saved); window.location.reload(); return false; }, function (e) { throw new Error((e && e.message) || T.failed); });
     };
     ui().sheet({
-      title: T.addTitle,
+      title: H.alone ? T.add : T.addTitle,
       body: body,
       actions: [
         { label: T.every, kind: 'secondary', onClick: function () { return save('all'); } },

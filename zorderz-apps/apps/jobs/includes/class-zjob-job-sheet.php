@@ -60,7 +60,8 @@ class ZJOB_Job_Sheet {
 			'address'     => __( 'Address', 'zorderz' ),
 			'phone'       => __( 'Phone', 'zorderz' ),
 			'when'        => __( 'When', 'zorderz' ),
-			'noWhen'      => __( 'Not scheduled', 'zorderz' ),
+			'noWhen'      => ZJOB_Jobs::solo() ? __( 'No day yet', 'zorderz' ) : __( 'Not scheduled', 'zorderz' ),
+			'pickDay'     => __( 'Pick a day', 'zorderz' ),
 			'shop'        => __( 'Shop', 'zorderz' ),
 			'crm'         => __( 'In the CRM', 'zorderz' ),
 			'cameFrom'    => __( 'Came from', 'zorderz' ),
@@ -277,7 +278,9 @@ class ZJOB_Job_Sheet {
 		$hub      = $project && ( ! class_exists( 'ZDZ_Plugin_API' ) || ZDZ_Plugin_API::user_can_access_app( $uid, 'projects' ) );
 		return array(
 			'id'           => $id,
-			'kind'         => zjob_component_label( (string) $job['component'] ),
+			'solo'         => $solo,   // nobody else is there to share a note with, or to have done a step
+			'moves'        => ZJOB_Book::on( $uid ) && (int) $job['assigned_user_id'] === $uid && in_array( (string) $job['status'], array( 'open', 'in_progress' ), true ),
+			'kind'         => $solo ? ZJOB_Book::called( $job ) : zjob_component_label( (string) $job['component'] ),
 			'status'       => (string) $job['status'],
 			'customer'     => (string) $job['customer_name'],
 			'business'     => (string) ( $job['customer_business'] ?? '' ),
@@ -305,7 +308,7 @@ class ZJOB_Job_Sheet {
 			'notes'        => self::notes( $job, $uid ),
 			'notes_on'     => $project ? (string) $project['id'] : '',
 			'notes_crm'    => self::crm_notes( $job ),
-			'history'      => ZJOB_Job_History::lines_of( $job ),
+			'history'      => $solo ? array_map( static function ( $l ) { unset( $l['by'] ); return $l; }, ZJOB_Job_History::lines_of( $job ) ) : ZJOB_Job_History::lines_of( $job ),
 		);
 	}
 
