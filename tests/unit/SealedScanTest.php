@@ -90,6 +90,16 @@ final class SealedScanTest extends TestCase {
 		unset( $GLOBALS['zdz_test_options'], $GLOBALS['zdz_test_filters']['zdz_sealed_scan_sources'] );
 	}
 
+	public function test_a_phone_number_beside_a_gate_is_no_code(): void {
+		foreach ( array( 'Fix the gate 701 555 0133', 'fix the gate 701-555-0133', 'gate, (701) 555-0133', 'gate 7015550133', 'back gate +1 701 555 0133' ) as $s ) {
+			$this->assertSame( $s, ZDZ_Sealed::cut( $s ), $s );
+		}
+		foreach ( array( 'gate 4821', 'gate code 4821, call 701 555 0133', 'gate 4821 701 555 0133', 'Gate code 701 555 0133', 'enter 701 555 0133 at the gate', 'Gate: 7015550133', 'gate 701 555' ) as $s ) {
+			$this->assertStringContainsString( '[gate code sealed]', ZDZ_Sealed::cut( $s ), $s );
+		}
+		$this->assertStringEndsWith( '701 555 0133', ZDZ_Sealed::cut( 'gate 4821 701 555 0133' ) );
+	}
+
 	public function test_counting_changes_nothing(): void {
 		$before = $this->db->t;
 		$s      = ZDZ_Sealed_Scan::press( false );

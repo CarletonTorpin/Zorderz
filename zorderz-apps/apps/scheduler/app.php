@@ -5,7 +5,7 @@
  *   team availability, booked visits, and a shared team calendar. Each user connects
  *   their OWN Google or Microsoft calendar so the team schedule knows when they are
  *   busy; one optional Microsoft 365 connection can sync every mailbox of a team both ways.
- * Version:     1.14.0
+ * Version:     1.15.0
  * Author:      Zorderz
  * License:     GPL-2.0-or-later
  * License URI: https://www.gnu.org/licenses/gpl-2.0.html
@@ -85,7 +85,7 @@ if ( ! defined( 'ABSPATH' ) ) {
 require_once dirname( __DIR__, 2 ) . '/class-loader.php';
 
 // ── Constants ──────────────────────────────────────────────────────
-define( 'ZSCH_VERSION', '1.14.0' );
+define( 'ZSCH_VERSION', '1.15.0' );
 define( 'ZSCH_PLUGIN_FILE', __FILE__ );
 define( 'ZSCH_PLUGIN_DIR', plugin_dir_path( __FILE__ ) );
 define( 'ZSCH_PLUGIN_URL', plugin_dir_url( __FILE__ ) );

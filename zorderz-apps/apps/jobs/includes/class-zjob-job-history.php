@@ -50,7 +50,7 @@ class ZJOB_Job_History {
 		switch ( $action ) {
 			case 'job_created':
 				/* translators: %s: a person */
-				return sprintf( __( 'Job made and given to %s.', 'zorderz' ), self::person( (int) ( $c['assignee'] ?? 0 ) ) );
+				return ZJOB_Jobs::solo() ? __( 'Job made.', 'zorderz' ) : sprintf( __( 'Job made and given to %s.', 'zorderz' ), self::person( (int) ( $c['assignee'] ?? 0 ) ) );
 			case 'job_reassigned':
 				/* translators: %s: a person */
 				return sprintf( __( 'Given to %s.', 'zorderz' ), self::person( (int) ( $c['new_assignee'] ?? 0 ) ) );

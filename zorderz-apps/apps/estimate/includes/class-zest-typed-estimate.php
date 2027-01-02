@@ -228,6 +228,11 @@ class ZEST_Typed_Estimate {
 		return $near ? $word || ! $is_item( $p ) : $word && ( ! $is_item( $p ) || 1 === preg_match( '/\A\S+\s+\p{Lu}.*\s\p{Lu}/u', $p ) );
 	}
 
+	/** The things of one part, each as phrase() says it: for ZEST_Typed_Parts, where it is known already that a part is work. @return array<int,array> */
+	public static function in_part( string $part, callable $is_item, ?callable $units = null ): array {
+		return array_map( static function ( array $t ) use ( $is_item, $units ): array { return self::phrase( $t['text'], $is_item, $units, $t['price'] ); }, self::things( $part, $is_item ) );
+	}
+
 	/** is_name(), for ZEST_Any_Words. */
 	public static function reads_like_a_name( string $s ): bool {
 		return self::is_name( $s );

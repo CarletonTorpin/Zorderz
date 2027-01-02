@@ -95,7 +95,7 @@ if ( ! defined( 'ABSPATH' ) ) {
 	html[data-theme="dark"] .zdz-skel-nav{background:rgba(30,41,59,.82);border-top-color:rgba(51,65,85,1)}
 	@keyframes zdz-pulse{0%,100%{opacity:1}50%{opacity:.4}}
 	/* Hide skeleton once app boots */
-	body.zdz-ready .zdz-skeleton{display:none}
+	body.zdz-ready .zdz-skeleton,body.zdz-ready #zdz-slow-start,body.zdz-ready #zdz-stuck-reload{display:none}
 	/* Hide main content until app boots (prevents FOUC) */
 	body:not(.zdz-ready) #view-main,
 	body:not(.zdz-ready) #app-viewport,
@@ -114,15 +114,25 @@ if ( ! defined( 'ABSPATH' ) ) {
  * A way out when the app never starts: a script that did not arrive leaves the grey bars standing, and an app on the
  * Home Screen has no reload of its own. This watcher stands in the page itself, because the files are what may be
  * missing (app.js has a rescue of its own, for an error while it runs). It offers one button after six seconds, or after
- * three when something has failed, and takes it away again when a slow phone gets there after all. Pages without the app
- * have none of it.
+ * three when something has failed, and takes it away again when a slow phone gets there after all. While the files are
+ * still on their way it only says so, and offers the button after twenty seconds: to begin again would take longer still.
+ * Pages without the app have none of it.
  */
 if ( wp_script_is( 'zdz-app-js', 'enqueued' ) ) :
 	?>
 <script>
 (function () {
-	var began = Date.now(), failed = false, button = null;
+	var began = Date.now(), last = 0, failed = false, button = null, note = null;
 	function ready() { return document.body.classList.contains('zdz-ready'); }
+	function say() {
+		note = document.createElement('div');
+		note.id = 'zdz-slow-start';
+		note.setAttribute('role', 'status');
+		note.textContent = <?php echo wp_json_encode( __( 'Still loading. The first time takes the longest.', 'zorderz' ) ); ?>;
+		note.style.cssText = 'position:fixed;left:16px;right:16px;bottom:calc(136px + env(safe-area-inset-bottom, 0px));z-index:2147483647;' +
+			'text-align:center;color:var(--sys-text-sec, #64748B);font:500 15px/1.4 system-ui, sans-serif';
+		document.body.appendChild(note);
+	}
 	function offer() {
 		button = document.createElement('button');
 		button.type = 'button';
@@ -142,7 +152,11 @@ if ( wp_script_is( 'zdz-app-js', 'enqueued' ) ) :
 		});
 		document.body.appendChild(button);
 	}
-	function fail() { failed = true; }
+	function fail(e) {
+		var from = e && e.target && (e.target.src || e.target.href);
+		if (typeof from === 'string' && from.indexOf(window.location.origin) !== 0) { return; }   // the app starts without what comes from elsewhere
+		failed = true;
+	}
 	window.addEventListener('error', fail, true);   // "true": a file that did not load says so only on the way down
 	window.addEventListener('unhandledrejection', fail);
 	var look = setInterval(function () {
@@ -151,10 +165,13 @@ if ( wp_script_is( 'zdz-app-js', 'enqueued' ) ) :
 			window.removeEventListener('error', fail, true);
 			window.removeEventListener('unhandledrejection', fail);
 			if (button) { button.remove(); }
+			if (note) { note.remove(); }
 			return;
 		}
-		var waited = Date.now() - began;
-		if (!button && (waited >= 6000 || (failed && waited >= 3000))) { offer(); }
+		var waited = Date.now() - began, coming = document.readyState === 'loading' && !failed;
+		if (coming) { last = Date.now(); }   // the last file is in: the app has five seconds to start
+		if (!note && coming && waited >= 4000) { say(); }
+		if (!button && ((coming ? waited >= 20000 : (last ? Date.now() - last >= 5000 : waited >= 6000)) || (failed && waited >= 3000))) { offer(); }
 	}, 1000);
 })();
 </script>

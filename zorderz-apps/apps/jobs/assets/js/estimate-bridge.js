@@ -116,10 +116,18 @@
 			b.type = 'button';
 			b.className = 'zest-btn zjobx-send';
 			b.setAttribute('data-id', id);
-			b.innerHTML = '<span class="zjobx-send-ic">&rarr;</span> ' + (solo() ? 'Make it a job' : 'Send as job');
+			if (solo()) {
+				if (!/^\d+$/.test(id) || !look(row, id)) { continue; }
+				var says = label(id, row.closest('#zest-open-list'), row.hasAttribute('data-unsent'));
+				if (!says) { done(row, id); continue; }   // not known yet, or nothing is left to do: a later look puts it here
+				b.textContent = says;
+			} else {
+				b.innerHTML = '<span class="zjobx-send-ic">&rarr;</span> Send as job';
+			}
 			(function (eid) {
 				b.addEventListener('click', function (e) {
 					e.preventDefault(); e.stopPropagation();
+					if (solo() && e.currentTarget.textContent === SEND && window.ZESTDash) { window.ZESTDash.openEstimate(parseInt(eid, 10), '', { todo: 'send' }); return; }
 					openPicker(eid);
 				});
 			})(id);
@@ -136,26 +144,62 @@
 			var b = document.createElement('button');
 			b.type = 'button';
 			b.className = 'zest-btn zjobx-send zjobx-send-sheet';
-			b.innerHTML = '<span class="zjobx-send-ic">&rarr;</span> ' + (solo() ? 'Make it a job' : 'Send as job');
+			if (solo()) {
+				var eidS = places[i].getAttribute('data-estimate'), saysS = look(places[i], eidS) ? label(eidS, null) : '';
+				if (!saysS || saysS === SEND || (saysS === YES && document.querySelector('.zest-said-yes'))) { done(places[i], eidS); continue; }   // "They said yes" stands under "Where it stands" already
+				b.textContent = saysS;
+			} else {
+				b.innerHTML = '<span class="zjobx-send-ic">&rarr;</span> Send as job';
+			}
 			(function (eid) { b.addEventListener('click', function (e) { e.preventDefault(); openPicker(eid); }); })(places[i].getAttribute('data-estimate'));
 			places[i].appendChild(b);
-			if (solo()) { known(b, places[i].getAttribute('data-estimate')); }
 		}
 	}
 
-	/* One person: the button says what it does. An estimate that is a job already opens that job. */
-	function known(b, estimateId) {
-		jobsPost('zjob_estimate_rollup', { estimate_id: estimateId }).then(function (r) {
-			if (r && r.success && alive(r.data).length && document.body.contains(b)) { b.textContent = 'Open the job'; }
-		}).catch(function () { /* it asks again when it is pressed */ });
+	/* One person: the button says what it does, by where the estimate stands. All the estimates on the page are asked about in one request. */
+	var YES = 'They said yes', SEND = 'Send it', stands = {}, wanted = [], asking = null;
+	/* One look for each row as it is drawn: what was known a moment ago may have changed since. false: nothing goes here. */
+	function look(n, id) {
+		var was = n.getAttribute('data-zjobx');
+		if (was === 'none') { return false; }
+		if (!was) { n.setAttribute('data-zjobx', 'asked'); if (stands[id] && Date.now() - stands[id].t > 3000) { delete stands[id]; } }
+		ask(id);
+		return true;
 	}
+	function done(n, id) { if (stands[id]) { n.setAttribute('data-zjobx', 'none'); } }
+	function ask(id) {
+		if (stands[id] || wanted.indexOf(id) !== -1) { return; }
+		wanted.push(id);
+		if (asking) { return; }
+		asking = setTimeout(function () {
+			var ids = wanted.slice(0, 120);
+			jobsPost('zjob_of_estimates', { ids: ids.join(',') }).then(function (r) {
+				var at = (r && r.success && r.data && r.data.at) || {};
+				ids.forEach(function (i) { stands[i] = at[i] || { job: 0, yes: '' }; stands[i].t = Date.now(); });
+			}).catch(function () { ids.forEach(function (i) { stands[i] = { job: 0, yes: '', t: Date.now() }; }); }).then(function () {
+				wanted = wanted.filter(function (i) { return ids.indexOf(i) === -1; });
+				asking = null;
+				document.querySelectorAll('.zjobx-send[data-id]').forEach(function (b) { var says = label(b.getAttribute('data-id'), null); if (says) { b.textContent = says; } else if (b.parentNode) { b.parentNode.removeChild(b); } });
+				tick();
+			});
+		}, 40);
+	}
+	/* open: it stands among the ones that wait for a yes, so that is the word until the answer is here; unsent: for a yes it has to go out first. '': nothing is left to do, or it is not known. */
+	function label(id, open, unsent) {
+		var s = stands[id];
+		if (!s) { return open ? (unsent ? SEND : YES) : ''; }
+		return s.job ? 'Open the job' : (s.yes === 'unsent' ? SEND : s.yes === 'billed' || s.yes === 'no' || s.yes === 'off' ? '' : (s.yes ? 'Make it a job' : YES));
+	}
+	/* "They said yes" on an opened estimate (Estimates, sheet.js): the day is asked for here, and the yes is recorded with it. */
+	window.ZJOBYes = function (id) { if (!solo()) { return false; } openPicker(id); return true; };
 	function alive(rollup) { return ((rollup && rollup.jobs) || []).filter(function (j) { return j.status !== 'cancelled'; }); }
 
 	/* Jobs, on this estimate's own job. It opens under an estimate: that goes first, by its own button, which asks when something is not saved. */
 	function openJob(rollup) {
 		var above = document.querySelector('.zest-sheet-wrap'), x = above ? above.querySelector('.zest-sheet-close') : null;
 		if (x) { x.click(); if (above.parentNode) { return; } }
-		window.openApp('jobs', rollup && rollup.project_id ? { project_id: rollup.project_id } : { bucket: 'present' });
+		var one = alive(rollup)[0];
+		window.openApp('jobs', one ? { job: one.id } : (rollup && rollup.project_id ? { project_id: rollup.project_id } : { bucket: 'present' }));
 	}
 
 	/* ---- picker modal ------------------------------------------------------ */
@@ -328,7 +372,8 @@
 		body.appendChild(who);
 		work.forEach(function (it) {
 			var li = document.createElement('li');
-			li.textContent = (it.qty && it.qty !== 1 ? typed(it.qty) + ' \u00d7 ' : '') + it.description + (it.sub ? ' (' + it.sub + ')' : '');
+			var per = /^(.*\S) \(per (hour|day|sq ft|sq yd|linear ft|ft|yard|gallon|bag|sheet|load|bundle|mile)\)$/.exec(it.description);   // "Labor (3 hours)", as it was said
+			li.textContent = (per && it.qty ? per[1] + ' (' + typed(it.qty) + ' ' + per[2] + (it.qty === 1 || /(?:ft|yd)$/.test(per[2]) ? '' : 's') + ')' : (it.qty && it.qty !== 1 ? typed(it.qty) + ' \u00d7 ' : '') + it.description) + (it.sub ? ' (' + it.sub + ')' : '');
 			list.appendChild(li);
 		});
 		body.appendChild(list);
@@ -351,7 +396,7 @@
 		for (var h = 0.5; h <= 12; h += 0.5) {
 			var o = document.createElement('option');
 			o.setAttribute('value', String(h * 60));
-			o.textContent = typed(h) + (h === 1 ? ' hour' : ' hours');
+			o.textContent = h < 1 ? '30 minutes' : typed(h) + (h === 1 ? ' hour' : ' hours');
 			long.appendChild(o);
 		}
 		long.value = String(want * 60);
@@ -362,10 +407,6 @@
 		row.appendChild(field('Time', time));
 		row.appendChild(field('How long', long));
 		body.appendChild(row);
-		var later = document.createElement('p');
-		later.className = 'zjobx-one-later';
-		later.textContent = 'No day yet? Leave it empty and set it later in Jobs.';
-		body.appendChild(later);
 		var where = null;
 		if (d.has_address === false) {   // nobody was asked for it before: it is needed from here on, for "Directions"
 			where = document.createElement('input');
@@ -374,26 +415,43 @@
 		}
 		body.appendChild(field('Note for the job (optional)', note));
 
-		ui.sheet({ title: 'Make it a job', body: body, above: above, actions: [
-			{ label: 'Cancel', kind: 'secondary' },
-			{ label: 'Make the job', kind: 'primary', onClick: function () {
-				if (day.value && !time.value) { throw new Error('Pick a time for that day.'); }
-				return jobsPost('zjob_create_from_estimate', {
-					whole: 1, assigned_user_id: J.me, context_note: note.value || '',
-					customer_name: d.customer_name || '', ns_lead_id: d.ns_lead_id || '', ns_contact_id: d.ns_contact_id || '',
-					customer_address: where ? where.value.trim() : '',
-					estimate_id: d.id || '', estimate_num: num,
-					start_local: day.value ? day.value + ' ' + time.value : '', duration_min: long.value,
-					lines_json: JSON.stringify(work.map(function (it) {
-						return { description: it.description, sub_description: it.sub, dimensions: it.dims, quantity: it.qty, unit_price: it.price, component: it.component, line_index: it.i };
-					}))
-				}).then(function (res) {
-					if (!res || !res.success) { throw new Error(humanErr(res && res.data && res.data.message)); }
-					if (window.showToast) { window.showToast(res.data.message, 4000); }
-					document.querySelectorAll('.zest-beside[data-estimate="' + parseInt(d.id, 10) + '"] .zjobx-send, .zjobx-send[data-id="' + parseInt(d.id, 10) + '"]').forEach(function (b) { b.textContent = 'Open the job'; });
+		var make = function (on) {
+			return jobsPost('zjob_create_from_estimate', {
+				whole: 1, assigned_user_id: J.me, context_note: note.value || '',
+				customer_name: d.customer_name || '', ns_lead_id: d.ns_lead_id || '', ns_contact_id: d.ns_contact_id || '',
+				customer_address: where ? where.value.trim() : '',
+				estimate_id: d.id || '', estimate_num: num,
+				start_local: on ? day.value + ' ' + time.value : '', duration_min: long.value,
+				lines_json: JSON.stringify(work.map(function (it) {
+					return { description: it.description, sub_description: it.sub, dimensions: it.dims, quantity: it.qty, unit_price: it.price, component: it.component, line_index: it.i };
+				}))
+			}).then(function (res) {
+				if (!res || !res.success) { throw new Error(humanErr(res && res.data && res.data.message)); }
+				var id = String(parseInt(d.id, 10) || '');
+				stands[id] = { job: res.data.id || 1, yes: 'yes', t: Date.now() };
+				document.querySelectorAll('.zest-beside[data-estimate="' + id + '"] .zjobx-send, .zjobx-send[data-id="' + id + '"]').forEach(function (b) { b.textContent = 'Open the job'; });
+				document.dispatchEvent(new CustomEvent('zjob_estimate_job', { detail: { estimate_id: id, job: res.data.id || 0 } }));   // the estimate reads itself again: its customer said yes
+				if (res.data.visit && window.ZJOBBook && window.ZJOBBook.told) { window.ZJOBBook.told(res.data.visit, document.querySelector('.zest-sheet-wrap')); }   // over the estimate as it was drawn anew
+				 else if (window.showToast) { window.showToast(res.data.message, 4000); }
+			});
+		};
+		var asked = '', main;   // the time they were asked about: what stands there already is said once, as where a visit is booked
+		[day, time, long].forEach(function (n) { n.addEventListener('change', function () { asked = ''; if (main) { main.textContent = 'Book it'; } }); });
+		main = ui.sheet({ title: 'When do you go?', body: body, above: above, actions: [
+			{ label: 'No day yet', kind: 'secondary', onClick: function () { return make(false); } },
+			{ label: 'Book it', kind: 'primary', onClick: function () {
+				if (!day.value) { throw new Error('Pick the day first, or press "No day yet".'); }
+				if (!time.value) { throw new Error('Pick a time for that day.'); }
+				var at = day.value + ' ' + time.value, B = window.ZJOBBook;
+				if (asked === at || !B || !B.free) { return make(true); }
+				return B.free(at, long.value).then(function (there) {
+					if (!there) { return make(true); }
+					asked = at;
+					main.textContent = 'Book it anyway';
+					throw new Error(there);
 				});
 			} }
-		] });
+		] }).el.querySelector('.zdz-sheet-actions .zdz-btn--primary');
 	}
 
 	function setStatus(modal, msg, kind) {

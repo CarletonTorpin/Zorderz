@@ -12,6 +12,8 @@
 .zest-line-sum { font-weight: 600; font-variant-numeric: tabular-nums; }
 .zest-doc-line-nums { min-width: 5.5em; }
 .zest-sheet-body > div:empty { display: none; }
+.zest-sheet-body[aria-busy="true"] { pointer-events: none; animation: zest-again .2s .2s both; }   /* read again after a press; an answer that comes at once shows nothing */
+@keyframes zest-again { from { opacity: 1; } to { opacity: .5; } }
 .zest-sheet-body .zest-action-row { margin-top: 0; }
 .zest-lines-part, .zest-person { display: flex; flex-direction: column; gap: 10px; }
 .zest-person > div:empty { display: none; }

@@ -131,7 +131,7 @@
 
 	function rowHtml( r ) {
 		var facts = bookOn() ? window.ZESTBook.facts( r ) : '';
-		return '<div class="zest-row" data-id="' + esc( r.older || r.id ) + '" data-number="' + esc( r.number ) + '"' + ( r.state ? ' data-test="1"' : '' ) + ' role="button" tabindex="0">'
+		return '<div class="zest-row" data-id="' + esc( r.older || r.id ) + '" data-number="' + esc( r.number ) + '"' + ( r.state ? ' data-test="1"' : '' ) + ( r.unsent ? ' data-unsent="1"' : '' ) + ' role="button" tabindex="0">'
 			+ '<div><div class="zest-row-name">' + esc( r.customer || 'Estimate' ) + ( r.test && pv ? ' <span class="zest-w-pv-test">test</span>' : '' ) + '</div>'
 			+ facts
 			+ '<div class="zest-row-sub">' + [ r.number ? '#' + r.number : ( r.needs_price ? 'stub' : 'no number yet' ), r.when, r.items + ( Number( r.items ) === 1 ? ' item' : ' items' ), facts ? '' : ( r.who || [] ).join( ', ' ), r.older ? 'an earlier version' : '' ].filter( Boolean ).map( esc ).join( ' &middot; ' ) + '</div></div>'
@@ -188,6 +188,15 @@
 		post( action, {} ).then( function ( res ) { drawList( res, elId, action ); } );
 	}
 
+	/** A sentence in the site's language (window.zestWords, from ZEST_Script_Words). */
+	function T( text ) { return ( window.zestWords || {} )[ text ] || text; }
+
+	/** Nothing on it. One person gets the button that fills it: an empty list is the first thing somebody new sees here. */
+	function emptyHtml( open ) {
+		if ( ! open || pv || ! ( cfg.solo === true || cfg.solo === 1 || cfg.solo === '1' ) ) { return '<div class="zest-empty">Nothing here yet.</div>'; }
+		return '<div class="zest-empty">' + esc( T( 'No open estimates.' ) ) + '</div><div class="zest-empty"><button type="button" class="zest-btn zest-btn-primary" data-first>' + esc( T( 'New estimate' ) ) + '</button></div>';
+	}
+
 	/** The list as the server answered it, narrowed to whoever was picked. */
 	function drawList( res, elId, action ) {
 		var el = document.getElementById( elId );
@@ -204,9 +213,11 @@
 		var mine = whose[ elId ] ? rows.filter( function ( r ) { return ( r.who || [] ).indexOf( whose[ elId ] ) !== -1; } ) : rows;
 		var fu = !! data.followups && !! window.ZESTFollowup && mine.length > 0;
 		el.innerHTML = whoseHtml( elId, pv ? [] : data.people )
-			+ ( mine.length ? listHtml( mine, fu, action === 'zest_list_open' ) : '<div class="zest-empty">Nothing here yet.</div>' )
+			+ ( mine.length ? listHtml( mine, fu, action === 'zest_list_open' ) : emptyHtml( action === 'zest_list_open' ) )
 			+ ( data.more ? '<div class="zest-empty">Only the newest ' + rows.length + ' are shown.</div>' : '' ) + ( whose[ elId ] ? '' : leftHtml( data.left ) )
 			+ foldHtml( 'tests', 'Test estimates', ( ! pv && data.tests ) || [], rowHtml );
+		var first = el.querySelector( '[data-first]' );
+		if ( first ) { first.addEventListener( 'click', function () { var tab = root.querySelector( '[data-tab="new"]' ); if ( tab ) { tab.click(); } } ); }
 		var pick = el.querySelector( '[data-whose]' );
 		if ( pick ) { pick.addEventListener( 'change', function () { whose[ elId ] = pick.value; drawList( res, elId, action ); } ); }
 		[ 'declined', 'resting', 'apart', 'tests' ].forEach( function ( key ) {

@@ -38,6 +38,7 @@
     return null;
   }
   function allowed() {
+    if (window.zdzData && zdzData.home && zdzData.home.asks === false) return false;   // no Ai is connected: there is nobody to answer
     var d = data();
     return !!chatApp() && d.userRole !== 'zdz_general' && !d.kioskDemoActive
       && window.Bridge && typeof window.Bridge.loadApp === 'function';

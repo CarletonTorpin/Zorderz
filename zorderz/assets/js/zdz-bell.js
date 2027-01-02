@@ -189,7 +189,7 @@
         (unread ? '<button type="button" class="zdz-btn zdz-btn--quiet zdz-btn--sm" data-bell-all>Mark all read</button>' : '') +
       '</div>' +
       (list.length ? '<ul class="zdz-bell-list">' + list.map(rowHtml).join('') + '</ul>'
-        : '<p class="zdz-bell-empty">No notices yet. When something needs you - an estimate you sold is accepted, a job is yours - it shows here.</p>') +
+        : '<p class="zdz-bell-empty">No notices yet. When something needs you' + (w.zdzData && zdzData.home && zdzData.home.alone ? '' : ' - an estimate you sold is accepted, a job is yours -') + (w.zdzData && zdzData.home && zdzData.home.alone ? ', it shows here.' : ' it shows here.') + '</p>') +
       '<p class="zdz-bell-status" role="status" aria-live="polite"></p>' +
       prefsHtml(types);
     wire(body, list, types);

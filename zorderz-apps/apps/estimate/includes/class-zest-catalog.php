@@ -194,6 +194,10 @@ class ZEST_Catalog {
 	 */
 	public static function price_for_text( string $text, array $ctx = array(), array $line = array() ): ?float {
 		$id = self::classify( $text );
+		if ( null !== $id && ZEST_Sheet::alone() && class_exists( 'ZEST_Own_Prices' ) && ZEST_Own_Prices::own( (array) self::get( $id ) ) ) {
+			$id = ZEST_Own_Prices::is( $text );   // somebody's own words: "paint door frame" has not the price of "Door"
+			$id = '' !== $id ? $id : null;
+		}
 		if ( null === $id ) {
 			return null;
 		}

@@ -65,7 +65,8 @@ class ZJOB_App implements \Zorderz\Widget_App_Interface {
 
 		// Jobs are made from an estimate ("Send as jobs"). A business that also starts work without one
 		// turns the "New job" form on in the settings.
-		$show_form = $can_handoff && ZJOB_Rules::manual_form();
+		$solo      = ZJOB_Jobs::solo();
+		$show_form = $can_handoff && ! $solo && ZJOB_Rules::manual_form();   // one person books a visit instead (ZJOB_Book)
 
 		wp_enqueue_style(
 			'zjob-widget',
@@ -118,7 +119,20 @@ class ZJOB_App implements \Zorderz\Widget_App_Interface {
 				'bill'        => __( 'Make the invoice', 'zorderz' ),
 				'toBill'      => __( 'Finished, no invoice yet', 'zorderz' ),
 				'cancelJob'   => __( 'Cancel the job', 'zorderz' ),
+				'cancelVisit' => __( 'Cancel the visit', 'zorderz' ),
+				'changeTime'  => __( 'Change', 'zorderz' ),
+				'noDay'       => __( 'No day yet', 'zorderz' ),
+				'pickDay'     => __( 'Pick a day', 'zorderz' ),
+				'pause'       => __( 'Stop for today', 'zorderz' ),
+				'pauseAsk'    => __( 'Not done yet? Stop for today', 'zorderz' ),
 				'cancelSure'  => __( 'Press again to cancel the job', 'zorderz' ),
+				'cancelSureIt' => __( 'Press again to cancel it', 'zorderz' ),
+				// one person's own words
+				'none_present' => __( 'Nothing to do right now. Book a visit, or make a job from an estimate.', 'zorderz' ),
+				'none_future'  => __( 'Nothing booked for later.', 'zorderz' ),
+				'none_past'    => __( 'Your finished jobs collect here.', 'zorderz' ),
+				'visit'        => __( 'Visit', 'zorderz' ),
+				'next'         => __( 'What comes next?', 'zorderz' ),
 				// a time somebody else set
 				'askTitle'    => __( 'Ask for another time', 'zorderz' ),
 				'askTime'     => __( 'The time you would like', 'zorderz' ),
@@ -170,8 +184,17 @@ class ZJOB_App implements \Zorderz\Widget_App_Interface {
 			<!-- LIST PANEL -->
 			<div class="zjob-w-panel is-active" data-panel="list">
 				<div class="zjob-w-filters" role="group" aria-label="<?php esc_attr_e( 'Past, present and future jobs', 'zorderz' ); ?>">
+					<?php if ( $solo && ! $next_only ) : // one person: what is to be done, and the button that adds to it ?>
+					<button class="zjob-chip is-active" data-bucket="present"><?php esc_html_e( 'To do', 'zorderz' ); ?></button>
+					<button class="zjob-chip" data-bucket="future"><?php esc_html_e( 'Later', 'zorderz' ); ?></button>
+					<button class="zjob-chip" data-bucket="past"><?php esc_html_e( 'Done', 'zorderz' ); ?></button>
+					<?php if ( class_exists( 'ZJOB_Book' ) && ZJOB_Book::on( (int) $user_id ) ) : ?>
+					<button type="button" class="zjob-add" data-act="book"><?php esc_html_e( '+ Book', 'zorderz' ); ?></button>
+					<?php endif; ?>
+					<?php else : ?>
 					<button class="zjob-chip is-active" data-bucket="next"><?php esc_html_e( 'My next', 'zorderz' ); ?></button>
-					<?php if ( ! $next_only ) : ?>
+					<?php endif; ?>
+					<?php if ( ! $next_only && ! $solo ) : ?>
 					<button class="zjob-chip" data-bucket="present"><?php esc_html_e( 'Present', 'zorderz' ); ?></button>
 					<button class="zjob-chip" data-bucket="future"><?php esc_html_e( 'Future', 'zorderz' ); ?></button>
 					<button class="zjob-chip" data-bucket="past"><?php esc_html_e( 'Past', 'zorderz' ); ?></button>

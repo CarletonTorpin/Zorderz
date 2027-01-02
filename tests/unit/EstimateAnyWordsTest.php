@@ -23,6 +23,9 @@ final class EstimateAnyWordsTest extends TestCase {
 		$apps = dirname( __DIR__, 2 ) . '/zorderz-apps/apps/';
 		require_once $apps . 'estimate/includes/interface-zest-ai-provider.php';
 		require_once dirname( __DIR__, 2 ) . '/zorderz/inc/class-zdz-home-start.php';
+		foreach ( array( 'private', 'privacy-view', 'plain-words' ) as $f ) {   // the lists of names, as on a site
+			require_once dirname( __DIR__, 2 ) . '/zorderz/inc/class-zdz-' . $f . '.php';
+		}
 		foreach ( array( 'catalog', 'engine', 'dashboard', 'doc-renderer', 'sheet', 'usual', 'known-here', 'own-text' ) as $f ) {
 			require_once $apps . 'estimate/includes/class-zest-' . $f . '.php';
 		}
@@ -68,7 +71,7 @@ final class EstimateAnyWordsTest extends TestCase {
 			array( 'replace toilet 250 and faucet 90', '1 x Replace toilet @ 250, 1 x Faucet @ 90 | ' ),
 			array( 'toilet 250 + faucet 90 + trap 30', '1 x Toilet @ 250, 1 x Faucet @ 90, 1 x Trap @ 30 | ' ),
 			array( 'clean room 12 and room 14', '1 x Clean room 12 and room 14 @ 0 | ' ),
-			array( '10 windows 15 each, 4 screens 8 each', '10 x Windows @ 15, 4 x Screens @ 8 | ' ),
+			array( '10 windows 15 each, 4 shutters 8 each', '10 x Windows @ 15, 4 x Shutters @ 8 | ' ),
 			array( '200', '1 x  @ 200 | ' ),
 			array( 'Fix fence 200 and paint it', '1 x Fix fence and paint it @ 200 | ' ),
 			array( 'Website 1500 down 500', '1 x Website 1500 down 500 @ 0 | ' ),
@@ -86,10 +89,48 @@ final class EstimateAnyWordsTest extends TestCase {
 			array( 'come at 10', '1 x Come at 10 @ 0 | ' ),
 			array( 'install door 36 inch', '1 x Install door 36 inch @ 0 | ' ),
 			array( 'materials $40-60', '1 x Materials $40-60 @ 0 | ' ),
+			array( 'clean unit 204', '1 x Clean unit 204 @ 0 | ' ),
+			array( 'paint room 12 300', '1 x Paint room 12 @ 300 | ' ),
+			array( 'fix the sink in room 204', '1 x Fix the sink in room 204 @ 0 | ' ),
+			array( 'replace faucet model 900', '1 x Replace faucet model 900 @ 0 | ' ),
+			// what can have a number, and has a price here
+			array( 'clean house 120, mop floor 40', '1 x Clean house @ 120, 1 x Mop floor @ 40 | ' ),
+			array( 'paint the living room 300', '1 x Paint the living room @ 300 | ' ),
+			array( 'mow lot 80', '1 x Mow lot @ 80 | ' ),
+			array( 'clean unit 200', '1 x Clean unit @ 200 | ' ),
+			array( 'new roof for the house 9500', '1 x New roof for the house @ 9500 | ' ),
+			array( 'clean house 120 each week', '1 x Clean house every week @ 120 | ' ),
+			array( 'mow lawn 45 every 2 weeks', '1 x Mow lawn every 2 weeks @ 45 | ' ),
+			array( 'fix fence 200 on Monday', '1 x Fix fence on Monday @ 200 | ' ),
+			// whose it is, right before the work
+			array( 'Riley Reed fix the fence 200', '1 x Fix the fence @ 200 | Riley Reed' ),
+			array( 'riley reed fix the fence 200', '1 x Fix the fence @ 200 | Riley Reed' ),
+			array( 'Riley fix the fence 200', '1 x Fix the fence @ 200 | Riley' ),
+			array( 'Mrs. Reed fix the fence 200', '1 x Fix the fence @ 200 | Mrs. Reed' ),
+			array( 'Mary Ann Alvarez clean gutters 90', '1 x Clean gutters @ 90 | Mary Ann Alvarez' ),
+			array( 'Riley Reed fence repair 200', '1 x Fence repair @ 200 | Riley Reed' ),
+			array( 'Riley Reed 2 lamps 95 each', '2 x Lamps @ 95 | Riley Reed' ),
+			array( 'Riley Reed wants a new fence 200', '1 x New fence @ 200 | Riley Reed' ),
+			array( 'estimate for Riley Reed fix the fence 200', '1 x Fix the fence @ 200 | Riley Reed' ),
+			array( 'customer is Riley Reed, fix the fence 200', '1 x Fix the fence @ 200 | Riley Reed' ),
+			array( 'new estimate for Riley Reed 701 555 0133 fix the fence 200', '1 x Fix the fence @ 200 | Riley Reed / 701 555 0133' ),
+			// and things that some people are called too
+			array( 'art hang 50', '1 x Art hang @ 50 | ' ),
+			array( 'Ivy trim 80', '1 x Ivy trim @ 80 | ' ),
+			array( 'April clean up 90', '1 x April clean up @ 90 | ' ),
+			array( 'Deep clean 200', '1 x Deep clean @ 200 | ' ),
+			array( 'Garage Door fix 250', '1 x Garage Door fix @ 250 | ' ),
+			array( 'Rose bush trim 50', '1 x Rose bush trim @ 50 | ' ),
+			array( 'Will paint the hall 300', '1 x Will paint the hall @ 300 | ' ),
+			// an email address beside the work
+			array( 'Riley Reed riley@example.com fix the fence 200', '1 x Fix the fence @ 200 | Riley Reed / riley@example.com' ),
+			array( 'fix the fence 200 Riley Reed riley@example.com', '1 x Fix the fence @ 200 | Riley Reed / riley@example.com' ),
+			array( 'email riley@example.com fix the fence 200', '1 x Fix the fence @ 200 | riley@example.com' ),
+			array( 'fix the fence 200, call him at 701 555 0133', '1 x Fix the fence @ 200 | 701 555 0133' ),
 			// whose it is
 			array( 'Mike 7015550133 fix fence $200', '1 x Fix fence @ 200 | Mike / 701-555-0133' ),
-			array( '2 screens for Riley at 14 Elm St $95 each', '2 x Screens @ 95 | Riley / 14 Elm St' ),
-			array( 'Replace 2 screens for Riley at 14 Elm St, $95 each. 701 555 0133', '2 x Replace screens @ 95 | Riley / 701 555 0133 / 14 Elm St' ),
+			array( '2 lamps for Riley at 14 Elm St $95 each', '2 x Lamps @ 95 | Riley / 14 Elm St' ),
+			array( 'Replace 2 lamps for Riley at 14 Elm St, $95 each. 701 555 0133', '2 x Replace lamps @ 95 | Riley / 701 555 0133 / 14 Elm St' ),
 			array( '12 x 14 deck stain 850 Bob 701-555-0133', '1 x 12 x 14 deck stain @ 850 | Bob / 701-555-0133' ),
 			array( 'Mow lawn 45 for Mrs. Lee', '1 x Mow lawn @ 45 | Mrs. Lee' ),
 			array( 'shelf 45, riley reed 701 555 0133', '1 x Shelf @ 45 | Riley Reed / 701 555 0133' ),
@@ -111,13 +152,13 @@ final class EstimateAnyWordsTest extends TestCase {
 			array( 'fence repair 200 dollars mike@example.com', '1 x Fence repair @ 200 | mike@example.com' ),
 			// what a customer wrote
 			array( 'hi can you come fix my fence thanks mike 7015550133', '1 x Fix the fence @ 0 | Mike / 701-555-0133' ),
-			array( 'Hi Sam, my back door screen is torn, can you fix it this week? Thanks, Riley 701-555-0133', '1 x Back door screen is torn @ 0 | Riley / 701-555-0133' ),
-			array( 'Hello, this is Avery Example. I need 3 window screens replaced. avery@example.com', '3 x Window screens replaced @ 0 | Avery Example / avery@example.com' ),
+			array( 'Hi Sam, my back door lock is broken, can you fix it this week? Thanks, Riley 701-555-0133', '1 x Back door lock is broken @ 0 | Riley / 701-555-0133' ),
+			array( 'Hello, this is Avery Example. I need 3 light switches replaced. avery@example.com', '3 x Light switches replaced @ 0 | Avery Example / avery@example.com' ),
 			array( "Hey Sam it's Pat from Oak St. We need the gutters cleaned. Call me 701-555-0122", '1 x Gutters cleaned @ 0 | Pat / 701-555-0122' ),
-			array( 'Could you give me a price on 12 window screens? - Lee', '12 x Window screens @ 0 | Lee' ),
+			array( 'Could you give me a price on 12 window shades? - Lee', '12 x Window shades @ 0 | Lee' ),
 			array( 'how much for a new gate?', '1 x New gate @ 0 | ' ),
 			// next to nothing
-			array( 'screens', '1 x Screens @ 0 | ' ),
+			array( 'shelves', '1 x Shelves @ 0 | ' ),
 			array( 'mike@example.com', '1 x  @ 0 | mike@example.com' ),
 			array( '?', '1 x  @ 0 | ' ),
 		);
@@ -135,18 +176,22 @@ final class EstimateAnyWordsTest extends TestCase {
 	}
 
 	public function test_what_was_taken_for_a_price_is_said_and_money_off_is_never_a_charge(): void {
-		$this->assertSame( array( 'The number at the end is read as the price: fix fence 200.' ), self::parse( 'fix fence 200' )['warnings'] );
+		$this->assertSame( array( array(), array(), array( 'The number at the end is read as the price: clean unit 200.' ) ), array( self::parse( 'fix fence 200' )['warnings'], self::parse( 'replace 2 faucets 180 each' )['warnings'], self::parse( 'clean unit 200' )['warnings'] ), 'only where there is something to wonder about' );
 		$this->assertSame( array(), self::parse( 'fix fence $200' )['warnings'], 'nothing to say about what is plain' );
-		foreach ( array( '$20 off' => '', 'fix fence $200, $20 off' => 'Fix fence' ) as $typed => $line ) {
+		foreach ( array( '$20 off' => array( 'Discount' ), 'fix fence $200, $20 off' => array( 'Fix fence', 'Discount' ) ) as $typed => $lines ) {
 			$r = self::parse( $typed );
-			$this->assertSame( array( $line ), array_column( $r['estimate']['line_items'], 'description' ), $typed );
-			$this->assertSame( array( -20.0 ), array_column( $r['rejected'], 'unit_price' ), $typed );
+			$this->assertSame( $lines, array_column( $r['estimate']['line_items'], 'description' ), $typed );
+			$this->assertSame( -20.0, end( $r['estimate']['line_items'] )['unit_price'], $typed . ': it comes off, and is never charged' );
+			$this->assertSame( array(), $r['rejected'], $typed );
 		}
+		unset( $GLOBALS['zdz_test_options'][ ZDZ_Home_Start::SOLO ] );
+		$this->assertSame( array( -20.0 ), array_column( self::parse( 'fix fence $200, $20 off' )['rejected'], 'unit_price' ), 'a team is asked first, as before' );
 	}
 
 	public function test_a_word_that_may_be_a_name_is_asked_about_and_work_is_work(): void {
-		$r = self::parse( 'fix fence $200, mike' );
-		$this->assertSame( array( array( 'mike', true ) ), array_map( static function ( $x ) { return array( $x['text'], $x['maybe_name'] ?? false ); }, $r['rejected'] ) );
+		$r = self::parse( 'fix fence $200, zarnok' );
+		$this->assertSame( array( array( 'zarnok', true ) ), array_map( static function ( $x ) { return array( $x['text'], $x['maybe_name'] ?? false ); }, $r['rejected'] ), 'no list has it, and no capital letter says it' );
+		$this->assertSame( array( 'Mike', array() ), array( self::parse( 'fix fence $200, mike' )['estimate']['customer']['name'], self::parse( 'fix fence $200, mike' )['rejected'] ), 'nothing else is called so' );
 		$this->assertSame( array( 'Fix fence', 'Clean gutters' ), array_column( self::parse( 'fix fence $200, clean gutters' )['estimate']['line_items'], 'description' ), 'it is on the estimate, and its price is asked for there' );
 		$this->assertTrue( self::parse( 'mike' )['estimate']['line_items'][0]['maybe_name'] );
 		$this->assertArrayNotHasKey( 'maybe_name', self::parse( 'fence repair' )['estimate']['line_items'][0] );
@@ -285,14 +330,24 @@ final class EstimateAnyWordsTest extends TestCase {
 		$this->assertStringContainsString( "Haul away (included)\nTax: \$23.20\nTotal: \$313.20\n", ZEST_Own_Text::estimate( $row ) );
 		$row['items_json'] = wp_json_encode( array_fill( 0, 11, array( 'description' => 'Door', 'quantity' => 1, 'unit_price' => 10 ) ) );
 		$this->assertSame( array( 7, 1 ), array( substr_count( ZEST_Own_Text::estimate( $row ), 'Door: ' ), substr_count( ZEST_Own_Text::estimate( $row ), 'and 4 more' ) ) );
-		$row['customer_name'] = '';
-		$this->assertStringStartsWith( 'Hi, here is your estimate.', ZEST_Own_Text::estimate( $row ) );
+		foreach ( array( '' => 'Hi, here is your estimate.', 'The Millers' => 'Hi, here is your estimate.', 'Mrs. Adeyemi' => 'Hi Mrs. Adeyemi, here is your estimate.' ) as $name => $is ) {
+			$this->assertStringStartsWith( $is, ZEST_Own_Text::estimate( array( 'customer_name' => $name ) + $row ), $name );
+		}
 	}
 
-	public function test_a_first_name_and_a_number_that_can_be_texted(): void {
-		foreach ( array( 'Mike Alvarez' => 'Mike', 'Mike' => 'Mike', 'Oak Street School' => 'Oak Street School', 'Mrs. Lee' => 'Mrs. Lee', "D'Arcy Example" => "D'Arcy", '' => '' ) as $name => $is ) {
-			$this->assertSame( $is, ZEST_Own_Text::first_name( $name ), $name );
+	public function test_what_somebody_is_called_and_a_number_that_can_be_texted(): void {
+		foreach ( array(
+			'Mike Alvarez' => 'Mike', 'mike alvarez' => 'Mike', 'MIKE ALVAREZ' => 'Mike', 'Mike' => 'Mike', 'AJ Example' => 'AJ', "D'Arcy Example" => "D'Arcy", 'Xiomara Quispe' => 'Xiomara', 'Mary Ann Brown' => 'Mary Ann', 'Mike A. Alvarez Jr.' => 'Mike',
+			'Reed, Riley' => 'Riley', 'Miller, Bob & Sue' => 'Bob & Sue', 'Riley Reed, Fargo' => 'Riley', 'Riley Reed (back door)' => 'Riley', 'Riley Reed - fence' => 'Riley', 'neighbor Bob' => 'Bob', 'Sunny Miller' => 'Sunny',
+			'Mrs. Lee' => 'Mrs. Lee', 'Mrs Jane Adeyemi' => 'Mrs Adeyemi', 'Mr. & Mrs. Miller' => 'Mr. & Mrs. Miller', 'Dr. Riley Reed' => 'Dr. Reed', 'Uncle Bob' => 'Uncle Bob', 'Mom' => 'Mom',
+			'Bob & Sue Miller' => 'Bob & Sue', 'Bob Miller and Sue Jones' => 'Bob and Sue', 'Miller & Jones' => 'Miller & Jones',
+			'Oak Street School' => 'Oak Street School', 'oak street cafe' => 'Oak Street Cafe', 'The Corner Bakery' => 'Corner Bakery', 'Miller Plumbing, LLC' => 'Miller Plumbing', 'Miller & Sons' => 'Miller & Sons', "Sam's Auto" => "Sam's Auto",
+			// nobody is greeted so: "Hi,"
+			'The Millers' => '', 'Nguyen family' => '', 'Miller residence' => '', 'Miller' => '', 'De La Cruz' => '', "O'Brien" => '', 'Blue house' => '', 'Fence guy' => '', 'Lady with the dog' => '', 'Landlord' => '', 'Unit 4' => '', '701 555 0133' => '', 'riley@example.com' => '', '' => '',
+		) as $name => $is ) {
+			$this->assertSame( $is, ZEST_Greeting::name( (string) $name ), (string) $name );
 		}
+		$this->assertSame( array( 'Riley', 'The Millers', 'Blue house', '' ), array_map( array( 'ZEST_Greeting', 'for_you' ), array( 'Riley Reed', 'The Millers', ' Blue house ', '' ) ), 'the owner sees what was typed' );
 		foreach ( array( '701-555-0133' => '701-555-0133', '555-0133' => '555-0133', '12345' => '', '' => '' ) as $tel => $is ) {
 			$this->assertSame( $is, ZEST_Own_Text::number( array( 'customer_phone' => (string) $tel ) ) );
 		}

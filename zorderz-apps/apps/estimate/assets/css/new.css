@@ -17,6 +17,7 @@
 .zest-picked { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px; padding: 8px 12px; border-radius: 10px; background: var(--sys-tint-info-bg, Canvas); color: var(--sys-tint-info-fg, CanvasText); }
 .zest-picked > span { flex: 1 1 180px; min-width: 0; overflow-wrap: anywhere; }
 .zest-picked .zest-btn { color: inherit; border-color: currentColor; }
+.zest-tax-ask .zest-input { flex: 0 1 96px; min-width: 0; }
 #zest-asks { display: flex; flex-direction: column; gap: 8px; }
 #zest-asks:not(:empty) { margin-bottom: 10px; }
 .zest-ways { display: flex; flex-direction: column; }
@@ -62,6 +63,11 @@
 .zest-whom { display: flex; flex-direction: column; gap: 8px; min-width: 0; margin: 0; padding: 0; border: 0; }
 .zest-whom legend { padding: 0; margin-bottom: 4px; }
 .zest-whom summary { min-height: 44px; display: flex; align-items: center; cursor: pointer; overflow-wrap: anywhere; color: var(--sys-text-sec, CanvasText); }
+.zest-who-one > summary { justify-content: space-between; gap: 12px; color: var(--sys-text, CanvasText); list-style: none; }
+.zest-who-one > summary::-webkit-details-marker { display: none; }
+.zest-who-one > summary > span:first-child { min-width: 0; }
+.zest-who-change { flex: none; color: var(--sys-brand); font-weight: 600; }
+.zest-who-one[open] .zest-who-change { display: none; }
 .zest-new-head, .zest-new-lines-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
 .zest-line-words { flex: 1 1 45%; min-width: 0; overflow-wrap: anywhere; }
 .zest-new-lines .zest-line-price, .zest-said-change .zest-line-price { margin-left: auto; }

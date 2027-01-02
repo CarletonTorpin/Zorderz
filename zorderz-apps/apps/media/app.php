@@ -2,7 +2,7 @@
 /**
  * Plugin Name: Zorderz Media
  * Description: The organization's photos, clips and sketches in one place: everyone's first, then your own, by the day they were taken, with one-tap filters, notes, tags, sharing and drawings.
- * Version: 2.16.0
+ * Version: 2.17.0
  * Author: Zorderz
  * Requires PHP: 8.0
  *
@@ -31,7 +31,7 @@
 if ( ! defined( 'ABSPATH' ) ) exit;
 require_once dirname( __DIR__, 2 ) . '/class-loader.php';
 
-define( 'ZML_VERSION', '2.16.0' );
+define( 'ZML_VERSION', '2.17.0' );
 define( 'ZML_FILE', __FILE__ );
 define( 'ZML_DIR', plugin_dir_path( __FILE__ ) );
 define( 'ZML_URL', plugin_dir_url( __FILE__ ) );
@@ -150,6 +150,7 @@ add_action( 'wp_enqueue_scripts', function () {
 		// re-checks on every zml_list request regardless — this flag is only a
 		// UI convenience, never the authorization.
 		'is_admin' => zml_current_user_is_admin(),
+		'alone'    => zml_current_user_is_admin() && zml_alone(),   // one person runs everything: no word of a team
 		// App ids the controller uses to drive the theme Bridge.
 		'widgetAppId'     => 'zdz-media',
 		'fullscreenAppId' => 'zdz-media-all',
@@ -201,6 +202,11 @@ add_action( 'init', function () {
 
 function zml_deny_nopriv() {
 	wp_send_json_error( __( 'Authentication required.', 'zorderz' ), 403 );
+}
+
+/** Does one person run everything here ("Just me")? Then nobody else's photos are there, and nothing is shared with anybody. */
+function zml_alone(): bool {
+	return class_exists( 'ZDZ_Home_Start' ) && ZDZ_Home_Start::alone();
 }
 
 /**

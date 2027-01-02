@@ -64,9 +64,10 @@
           f.name = field({ label: T.name, value: b.name, like: T.nameLike, auto: 'organization', name: 'name', max: 120 });
           f.phone = field({ label: T.phone, value: b.phone, type: 'tel', mode: 'tel', auto: 'tel', name: 'phone', max: 40 });
           f.email = field({ label: T.email, value: b.email, type: 'email', mode: 'email', auto: 'email', name: 'email', maybe: true });
-          (brief ? [f.name, f.phone] : [f.name, f.phone, f.email]).forEach(function (x) { body.appendChild(x.node); });
+          f.me = field({ label: T.me, value: b.me, like: T.meLike, auto: 'given-name', name: 'me', max: 60, maybe: true });
+          (brief ? [f.name, f.phone, f.me] : [f.name, f.phone, f.email, f.me]).forEach(function (x) { body.appendChild(x.node); });
         },
-        save: function () { var v = { name: f.name.input.value, phone: f.phone.input.value }; if (!brief) { v.email = f.email.input.value; } return rest('/business', v); }
+        save: function () { var v = { name: f.name.input.value, phone: f.phone.input.value, me: f.me.input.value }; if (!brief) { v.email = f.email.input.value; } return rest('/business', v); }
       };
     },
     address: function () {
@@ -286,15 +287,33 @@
     more = foot[0]; main = foot[1];
     title = api.el.querySelector('.zdz-sheet-title');
 
+    /* The button at the bottom right carries the business's own letters from here on, and its logo once there is one. */
+    function corner(r) {
+      var b = d.getElementById('bnav-logo'), img, now, own;
+      if (!b) { return; }
+      img = b.querySelector('img'); own = b.querySelector('.bnav-logo-text');
+      if (r.logo && b.classList.contains('is-one')) {
+        if (!img) {
+          img = el('img'); img.id = 'bnav-logo-img'; img.alt = '';
+          now = b.querySelector('.bnav-logo-text,svg,i');
+          if (now) { b.replaceChild(img, now); } else { b.insertBefore(img, b.firstChild); }
+        }
+        img.src = r.logo;
+      } else if (r.initials && r.named !== false && !img) {
+        now = own ? null : b.querySelector('svg,i');
+        if (now) { own = el('span', 'bnav-logo-text'); b.replaceChild(own, now); }
+        if (own) { own.textContent = r.initials; }
+      }
+    }
     function took(r) {
       if (!r) { return; }
       if (r.steps) { r.steps.forEach(function (n) { steps.forEach(function (s) { if (s.key === n.key) { s.done = n.done; s.says = n.says; } }); }); }
       if (r.named !== undefined) { S.named = r.named; }
+      if (w.zdzCallMe && (r.me || r.called)) { w.zdzCallMe(r.me, r.called); }
       (r.steps || []).forEach(function (p) { if (p.key === 'pay' && p.done) { S.pays = true; } });
       if (r.left !== undefined) { S.left = r.left; }
       if (r.empty) { S.empty = r.empty; }
-      var logo = d.querySelector('.bnav-logo-text');   // the letters at the bottom right are the business's own from here on
-      if (logo && r.initials) { logo.textContent = r.initials; }
+      corner(r);
       data = null;   // what a screen shows is asked for again
     }
     function get() { return data ? Promise.resolve(data) : rest('').then(function (r) { data = r; return r; }); }
@@ -347,7 +366,7 @@
       warned = false;
       clear();
       title.textContent = cur.title || s.label;
-      if (cur.says) { body.appendChild(el('p', 'zdz-day-sub zdz-set-lead', cur.says)); }
+      if (o.why || cur.says) { body.appendChild(el('p', 'zdz-day-sub zdz-set-lead', o.why || cur.says)); }
       more.textContent = o.alone ? T.later : (walk ? T.skip : T.back);
       main.textContent = T.save;
       var wait = el('p', 'zdz-day-sub', T.loading), here = cur;
@@ -422,17 +441,18 @@
     rest('').then(function (r) { go(r.steps.map(function (s) { return Object.assign({ screen: s.key }, s); })); }, function () { opening = false; say(T.failed); });
   }
 
-  function screen(key, above) {
+  /* why: the reason as it is where somebody stands ("So the text to Riley says who is coming."), in place of the screen's own. */
+  function screen(key, above, why) {
     return new Promise(function (done) {
       if (!may() || !SCREENS[key]) { done(false); return; }
-      sheet({ alone: true, steps: [{ key: key, screen: key, label: (S.parts || {})[key] || '', done: false }], closed: done, above: above });
+      sheet({ alone: true, steps: [{ key: key, screen: key, label: (S.parts || {})[key] || '', done: false }], closed: done, above: above, why: why });
     });
   }
 
   /** What a paper needs before it goes to a customer ('name': what the business is called; 'pay': how they pay it). Asked once, and nothing waits for the answer. */
-  function need(what, above) {
+  function need(what, above, why) {
     if (!may() || (what === 'name' ? S.named : what !== 'pay' || S.pays) || mark(ASKED + what)) { return Promise.resolve(false); }
-    return screen(what === 'pay' ? 'pay' : 'business', above).then(function (saved) { if (!saved) { mark(ASKED + what, true); } return saved; });
+    return screen(what === 'pay' ? 'pay' : 'business', above, why).then(function (saved) { if (!saved) { mark(ASKED + what, true); } return saved; });
   }
 
   function keep(rows, usual) {

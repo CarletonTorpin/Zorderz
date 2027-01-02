@@ -350,6 +350,72 @@ test('off the lists: the billing system and the CRM are named only where one of 
   }
 });
 
+/* ---- somebody who works alone: the invoice this site keeps, a deposit, and mistakes taken back */
+
+const ONE = (o = {}) => loaded({ from: 'local', state: { alone: true, elsewhere: false, sent_on: '1/5/2027 9:00 am', approved: 'yes', accepted: 'Accepted 1/5/2027', by_text: true, tel: '701 555 0133', email: '', needs_email: true, ...o, may: { invoice: true, off: true, accept: false, ...(o.may || {}) } } });
+const BILL = (o = {}) => ({ id: 5, number: '1001', url: '/?zest_inv=5', facts: { owed: 216.5, paid: 0, due: '1/31/2027', sent_on: '', email: '', tel: '701 555 0133', ways: [{ key: 'check', label: 'Check' }], last: null, moved: false, ...o } });
+const NONE = { id: 0, number: '', url: '', facts: null };
+const AHEAD = { job: 3, when: 'Friday, January 8 at 9:00 am', done: false, started: false };
+const filled = (a) => a.p.$$('.zest-stand .zest-btn-primary').map((b) => b.textContent);
+
+test('alone: a deposit is one press: the invoice is made for it, and the amount stands there to be recorded', async () => {
+  const a = await app({ replies: { zest_line_edits_load: [ONE({ deposit: 50, invoice: NONE, visit: AHEAD }), ONE({ deposit: 50, invoice: BILL(), visit: AHEAD }), ONE({ deposit: 50, invoice: BILL({ owed: 166.5, paid: 50 }), visit: AHEAD })], zest_make_invoice: { id: 5, message: 'Invoice #1001 is made.' }, zest_invoice_paid: { message: '$50.00 is recorded.' } } });
+  await a.open();
+  assert.match(a.says(), /Booked for Friday, January 8 at 9:00 am\./);
+  assert.deepEqual([a.p.$$('.zest-stand .zest-action-row button')[0].textContent, filled(a)], ['Record the deposit', []], 'the work comes first: no invoice stands out yet');
+  await a.press('Record the deposit');
+  await a.p.after(400);
+  assert.equal(a.of('zest_make_invoice').length, 1);
+  assert.equal(a.p.$('.zest-stand .zest-confirm input').value, '50.00', 'and not all of it');
+  await a.press('Record it');
+  await a.p.after(400);
+  assert.deepEqual(a.of('zest_invoice_paid').map((f) => [f.amount, f.method, f.owed]), [['50.00', 'check', '216.5']]);
+  assert.equal(a.button('Record the deposit'), undefined, 'once');
+  assert.deepEqual(filled(a), [], 'and the rest is asked for when the work is done');
+  for (const o of [{ deposit: 50, invoice: NONE, accepted: '' }, { deposit: 0, invoice: NONE }, { deposit: 50, invoice: NONE, said_no: true }]) {
+    const b = await app({ replies: { zest_line_edits_load: ONE(o) } });
+    await b.open();
+    assert.equal(b.button('Record the deposit'), undefined);
+  }
+});
+
+test('alone: once it is paid it says so and is a receipt; a payment that was a mistake is taken back', async () => {
+  const last = { id: 9, amount: 216.5, method: 'check', says: '$216.50, Check, 1/5/2027' };
+  const a = await app({ replies: { zest_line_edits_load: [ONE({ word: 'Invoiced', invoice: BILL({ owed: 0, paid: 216.5, sent_on: '1/5/2027', last }) }), ONE({ word: 'Invoiced', invoice: BILL({ sent_on: '1/5/2027' }) })], zest_invoice_unpaid: { message: '$216.50 is taken back.' } } });
+  await a.open();
+  assert.equal(a.p.$('.zest-stand .zest-badge').textContent, 'Paid');
+  assert.ok(a.button('Text a receipt') && !a.button('Text the invoice again') && !a.button('Record a payment'));
+  await a.press('Take a payment back');
+  assert.match(a.says(), /Was this payment a mistake\? \$216\.50, Check, 1\/5\/2027\. The invoice is owed again\./);
+  assert.equal(a.of('zest_invoice_unpaid').length, 0);
+  await a.press('Yes, take it back');
+  await a.p.after(400);
+  assert.deepEqual(a.of('zest_invoice_unpaid').map((f) => [f.id, f.payment]), [['7', '9']]);
+  assert.deepEqual([a.p.$('.zest-stand .zest-badge').textContent, filled(a), a.button('Take a payment back')], ['Invoiced', ['Record a payment'], undefined]);
+});
+
+test('alone: what goes off the lists with it is named first', async () => {
+  const ask = async (o) => { const a = await app({ replies: { zest_line_edits_load: ONE(o) } }); await a.open(); await a.press('Take it off the lists'); return a.p.$$('.zest-confirm-q').pop().textContent; };
+  const visit = { job: 3, when: '', done: true, started: false };
+  assert.equal(await ask({ invoice: NONE, visit: null }), 'Take this estimate off every list? You can put it back.');
+  assert.equal(await ask({ invoice: NONE, visit }), 'Take this estimate off every list? Its job goes with it. You can put it back.');
+  assert.equal(await ask({ invoice: BILL({ paid: 20, owed: 196.5 }), visit }), 'Take this estimate off every list? Its invoice, what was paid on it, and its job go with it. You can put it back.');
+});
+
+test('alone: a deposit over the limit is one sentence and one press; where nobody knows the place it is only told', async () => {
+  const a = await app({ replies: { zest_line_edits_load: [ONE(), ONE()], zest_dep_check: { findings: [{ where: 'Notes', words: 'Deposit: $400', why: 'over', sure: true }], sure: 1, limit: '10% of the price', one: { says: 'A deposit may be at most 10% of the price.', button: 'Make it $100' } }, zest_dep_fix: { fixed: true, message: 'The deposit is $100 now.' } } });
+  await a.open();
+  await a.p.after(20);
+  assert.doesNotMatch(a.p.$('.zest-dep').textContent, /asks a deposit over the limit|Notes:/);
+  await a.press('Make it $100');
+  await a.p.after(400);
+  assert.deepEqual([a.of('zest_dep_fix').map((f) => [f.id, f.step]), /The deposit is \$100 now\./.test(a.says())], [[['7', 'one']], true]);
+  const b = await app({ replies: { zest_line_edits_load: ONE(), zest_dep_check: { findings: [], sure: 0, hint: 'Some states limit a deposit.' } } });
+  await b.open();
+  await b.p.after(20);
+  assert.equal(b.p.$('.zest-dep').textContent, 'Some states limit a deposit.');
+});
+
 test('Tools: open estimates are given to somebody else only where there is somebody else', async () => {
   for (const [alone, there] of [['', true], ['1', false]]) {
     const a = await app({ globals: { zestWidget: { ajaxurl: '/ajax', nonce: 'n', alone } }, html: '<div id="zest-widget"><button class="zest-w-tab" data-tab="tools"></button><div class="zest-w-panel" data-panel="tools"></div></div>' });

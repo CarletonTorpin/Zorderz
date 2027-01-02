@@ -128,13 +128,13 @@
 	function frame() {
 		var who = '';
 		var others = (C.people || []).filter(function (p) { return +p.id !== +C.userId; });
-		if (isAdmin || others.length) {
+		if (!C.solo && (isAdmin || others.length)) {
 			who = '<label class="zhr-who"><span>Showing</span> <select id="zhr-who">'
 				+ '<option value="me">My hours</option>' + (isAdmin ? '<option value="all">Everyone</option>' : '')
 				+ others.map(function (p) { return '<option value="' + p.id + '">' + esc(p.name) + '</option>'; }).join('')
 				+ '</select></label>';
 		}
-		if (isAdmin) {
+		if (isAdmin && !C.solo) {
 			who += '<button type="button" class="zdz-btn zdz-btn--quiet zdz-btn--sm" id="zhr-settings" aria-label="Standard hours, rules and settings">Settings</button>'
 				+ '<button type="button" class="zdz-btn zdz-btn--quiet zdz-btn--sm" id="zhr-preview" aria-pressed="false"></button>';
 		}
@@ -179,7 +179,7 @@
 				// a dot on a chip whose period holds a shift with no finish (or a finish set later)
 				var m = S.who !== 'all' && S.data && S.data.marks ? S.data.marks[p[0]] : null, dot = '';
 				if (m && m.open) { dot = '<span class="zhr-dot is-open" aria-hidden="true"></span><span class="zhr-vh">, ' + m.open + ' with no finish time</span>'; }
-				else if (m && m.set) { dot = '<span class="zhr-dot is-set" aria-hidden="true"></span><span class="zhr-vh">, ' + m.set + ' finish time' + (m.set === 1 ? '' : 's') + ' set later</span>'; }
+				else if (m && m.set && !C.solo) { dot = '<span class="zhr-dot is-set" aria-hidden="true"></span><span class="zhr-vh">, ' + m.set + ' finish time' + (m.set === 1 ? '' : 's') + ' set later</span>'; }
 				return '<button type="button" class="zdz-btn zdz-btn--sm zhr-period ' + (S.period === p[0] ? 'zdz-btn--primary' : 'zdz-btn--secondary') + '" data-p="' + p[0] + '" aria-pressed="' + (S.period === p[0]) + '">' + p[1] + dot + '</button>';
 			}).join('')
 			+ '<button type="button" class="zdz-btn zdz-btn--quiet zdz-btn--sm zhr-step" data-step="1" aria-label="Later">›</button>';
@@ -237,6 +237,7 @@
 
 	/** The admin's "See it as they see it" switch and its note; a crew lead's reading note. */
 	function chrome() {
+		if (C.solo) { S.preview = true; }   // one person: the plain screen, which is a person's own
 		var pv = root.querySelector('#zhr-preview'), note = root.querySelector('#zhr-preview-note');
 		// another admin's own screen is the full view, so there is nothing else to see it as
 		var noPreview = S.who === 'all' || (!viewingSelf() && personIsAdmin(S.who));
@@ -249,7 +250,7 @@
 		}
 		if (note) {
 			var crew = !isAdmin && !viewingSelf();
-			note.hidden = !S.preview && !crew;
+			note.hidden = !!C.solo || (!S.preview && !crew);
 			note.textContent = crew ? 'These are ' + (personName(S.who) || 'their') + '\'s hours, as they see them. Only they and the office can change them.'
 				: (!S.preview ? '' : (viewingSelf()
 					? 'This is Hours as a person sees it: the clock, adding hours, and the week. Nothing on it grades them.'
@@ -304,11 +305,11 @@
 			// an earlier day's shift (or one past 16 hours) is answered before anything else; Clock in waits
 			var q = run.date === d.today ? 'Your clock has been running more than 16 hours.' : shiftOf(run.date) + ' is still open.';
 			html += '<div class="zhr-clock-row is-ask" role="group" aria-labelledby="zhr-ask-q"><div class="zhr-clock-text"><strong id="zhr-ask-q">' + (own ? esc(q) + ' When did you finish?' : esc(q)) + '</strong>'
-				+ '<span class="zhr-sub">' + (own ? 'You clocked in at ' : 'Clocked in at ') + clockText(run.start) + (run.date !== d.today ? ' on ' + dayLabel(run.date) : '') + '. Hours never fills in a finish time: ' + (own ? 'you set it, or the office does.' : 'the person sets it, or the office does.') + '</span>'
+				+ '<span class="zhr-sub">' + (own ? 'You clocked in at ' : 'Clocked in at ') + clockText(run.start) + (run.date !== d.today ? ' on ' + dayLabel(run.date) : '') + '. Hours never fills in a finish time: ' + (C.solo ? 'you set it.' : (own ? 'you set it, or the office does.' : 'the person sets it, or the office does.')) + '</span>'
 				+ (run.running ? '' : '<span class="zhr-sub">Until then it counts no hours.</span>')
 				+ '</div></div>'
 				+ (own ? '<div class="zhr-clock-btns zhr-ask-btns">'
-					+ '<button type="button" class="zdz-btn zdz-btn--secondary" id="zhr-ask-office"' + off + '>I forgot: ask the office</button>'
+					+ (C.solo ? '' : '<button type="button" class="zdz-btn zdz-btn--secondary" id="zhr-ask-office"' + off + '>I forgot: ask the office</button>')
 					+ (run.running ? '<button type="button" class="zdz-btn zdz-btn--secondary" id="zhr-out"' + off + '>Clock out now</button>' : '')
 					+ '<button type="button" class="zdz-btn zdz-btn--primary" id="zhr-set-fin"' + off + '>Set the time I finished</button></div>'
 					: (isAdmin && !workerView() ? '<div class="zhr-clock-btns"><button type="button" class="zdz-btn zdz-btn--secondary" id="zhr-set-fin">Set the finish</button></div>' : ''));
@@ -418,7 +419,7 @@
 		wrap.innerHTML = '<p>' + (who ? esc(who) + ' clocked in at ' : 'You clocked in at ') + '<strong>' + clockText(e.start) + '</strong>' + (e.date !== ((S.data && S.data.today) || C.today) ? ', ' + esc(dayLabel(e.date)) : ' today') + '.</p>'
 			+ '<label class="zhr-lab" for="zhr-fin-t">' + (mine ? 'I finished at' : 'They finished at') + '</label>'
 			+ '<input type="time" id="zhr-fin-t" class="zhr-fin-t" required>'
-			+ '<p class="zhr-sub">' + (mine ? 'Hours never fills this in for you. The time you set is kept on the entry with your initials and when you set it.' : 'Kept on the entry as the office\'s correction, with your initials and when you set it. They see it.') + ' A time before the clock-in means the next morning (a night shift), up to 16 hours.</p>';
+			+ '<p class="zhr-sub">' + (C.solo ? 'Hours never fills this in for you.' : (mine ? 'Hours never fills this in for you. The time you set is kept on the entry with your initials and when you set it.' : 'Kept on the entry as the office\'s correction, with your initials and when you set it. They see it.')) + ' A time before the clock-in means the next morning (a night shift), up to 16 hours.</p>';
 		k.sheet({
 			title: mine ? 'When did you finish?' : 'Set the finish',
 			body: wrap,
@@ -693,7 +694,7 @@
 		d.days.forEach(function (x) { max = Math.max(max, x.worked + (x.running ? 30 : 0), x.standard || 0); });
 		max = Math.max(max, 60);
 		var html;
-		var range = '<p class="zhr-range">' + dayLabel(d.from) + (d.from !== d.to ? ' to ' + dayLabel(d.to) : '') + (d.edit_from && !asThem() ? ' · You can change your hours from ' + dayLabel(d.edit_from) + ' on; for older ones, ask an admin.' : '') + '</p>';
+		var range = '<p class="zhr-range">' + dayLabel(d.from) + (d.from !== d.to ? ' to ' + dayLabel(d.to) : '') + (d.edit_from && !asThem() && !C.solo ? ' · You can change your hours from ' + dayLabel(d.edit_from) + ' on; for older ones, ask an admin.' : '') + '</p>';
 		if (workerView()) {
 			// the person's total: what they worked, and nothing to measure it against
 			html = '<div class="zhr-total"><span class="zhr-total-n" data-live-total="1">' + fmt(t.worked + runningExtra()) + '</span>'
@@ -889,6 +890,28 @@
 		var who = S.who === 'all' ? 'all' : (viewingSelf() ? 'me' : S.who);
 		var base = C.exportUrl + '&user=' + encodeURIComponent(who) + '&period=custom&from=' + cur.from + '&to=' + cur.to;
 		f.innerHTML = '<span>' + (workerView() ? 'Download your hours:' : 'Download for the accountant:') + '</span> <a class="zdz-btn zdz-btn--quiet zdz-btn--sm" href="' + esc(base + '&kind=days') + '">Daily totals (CSV)</a> <a class="zdz-btn zdz-btn--quiet zdz-btn--sm" href="' + esc(base + '&kind=entries') + '">Every entry (CSV)</a>';
+		if (C.solo) { soloFoot(f); }
+	}
+
+	/** One person's own two things: whether their jobs keep the hours, and the settings. */
+	function soloFoot(f) {
+		var l = document.createElement('label'), x = document.createElement('input'), s = document.createElement('button');
+		l.className = 'zhr-by-job';
+		x.type = 'checkbox';
+		x.checked = C.byJob === '1';
+		x.addEventListener('change', function () {
+			var on = x.checked;
+			x.disabled = true;
+			api('by-job', { method: 'POST', body: { on: on } }).then(function () { C.byJob = on ? '1' : '0'; x.disabled = false; say('Saved.', 'success'); }, function (e) { x.checked = !on; x.disabled = false; sayErr(e); });
+		});
+		l.appendChild(x);
+		l.appendChild(document.createTextNode(' Start and Finish on a job keep my hours'));
+		f.insertBefore(l, f.firstChild);
+		s.type = 'button';
+		s.className = 'zdz-btn zdz-btn--quiet zdz-btn--sm';
+		s.textContent = 'Settings';
+		s.addEventListener('click', openSettings);
+		f.appendChild(s);
 	}
 
 	/* ------------------------------------------------------------------ everyone (admin tier) */

@@ -319,7 +319,14 @@ class ZSCH_REST {
 		if ( $owner > 0 ) { $args['owner_id'] = $owner; }
 
 		$rows = ZSCH_Appointments::query( get_current_user_id(), $start_utc, $end_utc, $args );
-		return rest_ensure_response( array( 'events' => ZSCH_Time_Ask::mark( $rows, get_current_user_id() ) ) );
+		$rows = ZSCH_Time_Ask::mark( $rows, get_current_user_id() );
+		$jobs = ZSCH_Booking::jobs_for( array_column( (array) $rows, 'id' ), (int) get_current_user_id() );
+		foreach ( $jobs ? array_keys( $rows ) : array() as $i ) {
+			if ( isset( $jobs[ (int) $rows[ $i ]['id'] ] ) ) {
+				$rows[ $i ]['job_id'] = $jobs[ (int) $rows[ $i ]['id'] ];
+			}
+		}
+		return rest_ensure_response( array( 'events' => $rows ) );
 	}
 
 	public static function create_event( WP_REST_Request $req ) {

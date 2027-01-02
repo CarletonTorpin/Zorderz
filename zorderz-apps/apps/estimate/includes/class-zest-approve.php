@@ -259,7 +259,8 @@ class ZEST_Approve {
 		} elseif ( 'local' === $from ) {
 			$doc = ZEST_Deposit_Check::doc_for( ZEST_Access::row( $id ) ?: $row, false )[0];
 		}
-		self::update_row( $row, array( 'approved_at' => current_time( 'mysql', true ), 'approved_by' => $uid, 'approved_fp' => self::approval_fp( $doc ) ) );
+		$fp = self::approval_fp( $doc );
+		self::update_row( $row, array( 'approved_at' => current_time( 'mysql', true ), 'approved_by' => $uid, 'approved_fp' => $fp ) );
 		if ( function_exists( 'zest_usage' ) ) {
 			zest_usage( 'estimate_approved', $id );
 		}
@@ -270,7 +271,7 @@ class ZEST_Approve {
 		if ( '' !== $said ) {
 			$msg .= ' ' . $said;
 		}
-		return array( 'ok' => true, 'code' => 'ok', 'message' => $msg, 'signed' => $signed );
+		return array( 'ok' => true, 'code' => 'ok', 'message' => $msg, 'signed' => $signed, 'same' => '' !== $seen && hash_equals( $fp, $seen ) );   // same: what stands on the screen is that very copy, and need not be read again
 	}
 
 	/** May this person send an estimate that comes to nothing? The admin tier, and whoever may save one without prices (ZEST_Making::sellers_may_zero() among them). */

@@ -82,7 +82,7 @@
   var LOCK_SVG = '<svg viewBox="0 0 24 24" width="13" height="13" fill="none" stroke="currentColor" stroke-width="2.2"><rect x="5" y="11" width="14" height="10" rx="2"/><path d="M8 11V7a4 4 0 0 1 8 0v4"/></svg>';
   var PRIVATE_TITLE = 'Private: only its owner and administrators see it';
   function isPrivate(it) { return !!it && (it.privacy || 'private') === 'private'; }
-  function isPrivateMarked(it) { return isPrivate(it) && !it.is_shared && (it.is_owner || !!cfg().is_admin); }
+  function isPrivateMarked(it) { return !cfg().alone && isPrivate(it) && !it.is_shared && (it.is_owner || !!cfg().is_admin); }
   /* "Everyone" is every photo for an administrator and the team's photos for everyone else (the server decides). */
   function everyoneScope() { return cfg().is_admin ? 'all' : 'team'; }
 
@@ -535,6 +535,9 @@
     }
     if (this.scope === 'mine') {
       return 'You haven\u2019t added any media yet. Add photos here, take them with the Camera app, or save a sketch; they\u2019ll all show up here.';
+    }
+    if (this.scope === 'all' && cfg().alone) {
+      return 'Your photos collect here. Take them on a job or with the Camera, or add some you have.';
     }
     if (this.scope === 'all') {
       return 'No media in the organization yet. Every photo (from any user, including private ones) will appear here.';
@@ -2627,7 +2630,7 @@
 
       // ── Visibility control ──
       var visWrap = byId('zml-lb-vis');
-      if (it.is_owner) {
+      if (it.is_owner && !cfg().alone) {   // one person has no team to show it to, and nobody to hand it over to
         visWrap.style.display = '';
         var seen = !isPrivate(it);   // team or public: the team sees it
         visWrap.querySelectorAll('.zml-vis-btn').forEach(function (b) {
@@ -2673,7 +2676,7 @@
       this.renderTags();
 
       // ── Belongs to (administrators) ──
-      this.renderOwner(it);
+      if (!cfg().alone) { this.renderOwner(it); }
 
       // Disable nav at the ends.
       byId('zml-lb-prev').disabled = (this.index <= 0);

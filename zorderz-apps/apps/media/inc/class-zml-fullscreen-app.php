@@ -50,7 +50,7 @@ class ZML_Fullscreen_App implements \Zorderz\App_Interface {
 		?>
 		<div class="zml-fs" id="zml-fs" data-surface="fullscreen">
 			<div class="zml-fs-bar">
-				<div class="zml-seg" role="tablist" aria-label="Library scope">
+				<div class="zml-seg" role="tablist" aria-label="Library scope"<?php echo $is_admin && zml_alone() ? ' style="display:none"' : ''; // one person: every photo is theirs, and there is nothing to choose ?>>
 					<?php /* Everyone's photos first, for everyone. One tab: every photo for an administrator (private ones too),
 					        the team's photos for anyone else. The server decides what each scope may return; the tab is
 					        never the gate. */ ?>

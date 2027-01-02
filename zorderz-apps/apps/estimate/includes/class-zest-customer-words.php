@@ -20,7 +20,9 @@ final class ZEST_Customer_Words {
 
 	const HELLO = '/\A\s*(?:hi|hello|hey|hiya|yo|hola|dear|good\s+(?:morning|afternoon|evening|day)|greetings)\b(?:\s+(?:there|again)\b)?(?:\s+(?:(?:mr|mrs|ms|miss|dr)\.?\s+)?\pL[\pL\'\-]*(?=\s*[,!.:\n]|\s+-|\s+(?:it\'?s|this|i\'?m|i|my|we|can|could|would)\b))?[\s,!.:;\-]*(?:(?:how\s+are\s+you|how\s+is\s+it\s+going|(?:i\s+)?hope\s+(?:you\s+are|you\'re|all\s+is|this\s+finds\s+you))(?:\s+(?:doing|all|well|good|today))*[\s,!.?:;\-]*)?/iu';
 	const BYE   = '/[\s,.!?;\-]*\b(?:thanks|thank\s+you|thx|cheers|kind\s+regards|best\s+regards|regards|sincerely)\b(?:\s+(?:so\s+much|very\s+much|again|in\s+advance|a\s+lot))?[\s,.!:;\-]*(?<name>\pL[\pL\'\-]+(?:\s+\pL[\pL\'\-]+)?)?[\s.,!]*\z/iu';
-	const SELF  = '/(?:\A|(?<=[\s,.!]))(?:this\s+is|my\s+name\s+is|i\s+am|i\'?m|it\'?s)\s+(?-i:(?<name>\p{Lu}\p{Ll}[\pL\'\-]*(?:\s+\p{Lu}\p{Ll}[\pL\'\-]*)?))(?=\s*(?:[,.!;\-]|\z|and\b|from\b))(?:\s+from\s+[^,.!;]{2,40})?[\s,.!;\-]*(?:and\s+)?/iu';
+	const SELF  = '/(?:\A|(?<=[\s,.!]))(?:this\s+is|my\s+name\s+is|i\s+am|i\'?m|it\'?s)\s+(?-i:(?<name>\p{Lu}\p{Ll}[\pL\'\-]*(?:\s+\p{Lu}[\pL\'\-]+)?))(?=\h*\R|\s*(?:[,.!;\-]|\z|(?:and|from|(?:my|our|the)\s+\pL+\s+(?:is|are)|next\s+door|i|we|it|calling|again)\b))(?:\s+(?:from\s+[^,.!;]{2,40}|next\s+door))?[\s,.!;\-]*(?:and\s+)?/iu';   // a number that stood behind the name is a line end by then
+	/** "Riley here." */
+	const HERE  = '/\A(?<name>\p{Lu}\p{Ll}[\pL\'\-]*(?:\s+\p{Lu}[\pL\'\-]+)?)\s+here\b(?=\s*(?:[,.!;:\-]|\R|\z|from\b|and\b))(?:\s+from\s+[^,.!;]{2,40})?[\s,.!;:\-]*(?:and\s+)?/u';
 	/** The same without a capital letter, at the start only: "its riley, can u ..." */
 	const SMALL = '/\A(?:this\s+is|my\s+name\s+is|i\s+am|i\'?m|it\'?s)\s+(?<name>\pL{2,15})(?:\s+here)?(?=\s*,|\s+(?:can|could|would|from|and|i|we)\b)(?:\s+from\s+[^,.!;]{2,40})?[\s,.!;\-]*(?:and\s+)?/iu';
 
@@ -45,8 +47,15 @@ final class ZEST_Customer_Words {
 		$s   = (string) preg_replace( '/\s*^\s*(?:sent|get\s+outlook)\s+(?:from|for)\s+.*\z/imsu', '', $s );
 		// An address or a number behind the thanks stands in the way of the name: both are taken aside, and put back.
 		$own  = array();
+		$s    = (string) preg_replace_callback( '/(?<![\pL])(?i:please\s+)?(?i:call|text|contact|reach|ask\s+for)\s+(\p{Lu}\p{Ll}[\pL\'\-]*(?:\s+\p{Lu}[\pL\'\-]+)?)\s+(?=(?:at|on)\s+(?:\+?\d|\())/u', static function ( array $m ) use ( &$out ): string {
+			if ( '' !== $out['name'] || 1 === preg_match( ZEST_Any_Words::NO_NAME, $m[1] ) ) {
+				return $m[0];
+			}
+			$out['name'] = $m[1];   // "call Morgan at 701 555 0166"
+			return 'call me ';
+		}, $s );
 		$tell = '(?:[\s,;(\-]*(?<![\pL\'])(?:(?:(?:please|pls|you\s+can|or|and|just)\s+)*(?:call|text|reach|ring|phone|e?-?mail|contact|message|write)(?:\s*(?:\/|or)\s*(?:call|text|e?-?mail))?(?:\s+(?:to\s+)?(?:me|us))?(?:\s+back)?(?:\s+(?:at|on|to|via))?|(?:(?:my|our|the)\s+)?(?:(?:cell|mobile|phone|home|work|contact)\s+)?(?:number|cell|mobile|phone|tel|telephone|e?-?mail)(?:\s+(?:number|address))?(?:\s+is)?)\s*:?\s+)?';
-		$s    = (string) preg_replace_callback( '/' . $tell . '[\s,(]*(?<own>' . ZEST_Typed_Estimate::MAIL . '|' . ZEST_Typed_Estimate::PHONE . ')(?!\d)[\s,.)]*/iu', static function ( array $m ) use ( &$own ): string {
+		$s    = (string) preg_replace_callback( '/' . $tell . '[\s,]*(?:\((?!\d{3}\))\s*)?(?<own>' . ZEST_Typed_Estimate::MAIL . '|' . ZEST_Typed_Estimate::PHONE . ')(?!\d)[\s,.)]*/iu', static function ( array $m ) use ( &$own ): string {
 			$own[] = trim( $m['own'], " \t\n\r.," );
 			return "\n";
 		}, $s );
@@ -63,19 +72,25 @@ final class ZEST_Customer_Words {
 			$out['name'] = 0 === stripos( $out['name'], $m['name'] ) ? $out['name'] : $m['name'];   // "this is Jamie. ... Thanks, Jamie O'Example"
 			$s           = (string) preg_replace( self::SELF, '', $s, 1 );
 		}
+		if ( '' === $out['name'] && preg_match( self::HERE, $s, $m ) && 1 !== preg_match( ZEST_Any_Words::NO_NAME, $m['name'] ) ) {
+			++$is;
+			$out['name'] = $m['name'];
+			$s           = substr( $s, strlen( $m[0] ) );
+		}
 		if ( '' === $out['name'] && preg_match( self::SMALL, $s, $m ) && 1 !== preg_match( ZEST_Any_Words::NO_NAME, $m['name'] ) && ! ZEST_Any_Words::is_work( $m['name'] ) ) {
 			++$is;
 			$out['name'] = ZEST_Any_Words::as_a_name( $m['name'] );
 			$s           = substr( $s, strlen( $m[0] ) );
 		}
 		$s     = trim( (string) preg_replace( self::HELLO, '', $s ) );
+		$s     = $is > 0 ? self::spoken( $s ) : $s;
 		$asked = 1 === preg_match( self::ASKS, $s ) || 1 === preg_match( '/,\s*(?:can|could|would|will)\s+(?:you|u|someone|somebody)\b|(?:[.!?]\s|[\r\n])\s*' . substr( self::ASKS, 3, -3 ) . '/iu', $s );
 		if ( 0 === $is && ! $asked ) {
 			return $text;
 		}
 		$short = '/\A\s*(?:need(?:ing)?\s+(?!(?:someone|somebody)\b)(?:to\s+(?:have|get)\s+)?|(?:price|quote|estimate)\s+(?:for|on|to)\s+(?=(?-i:\p{Ll}|\d)))/iu';
 		if ( 0 === $is && 1 === preg_match( $short, $text ) && 1 !== preg_match( '/[.!?]\s+\S|[\r\n]/u', $s ) ) {
-			return (string) preg_replace( $short, '', $text );   // "need 3 screens 45 each, Mike": a line in a hurry, not a customer's
+			return (string) preg_replace( $short, '', $text );   // "need 3 lamps 45 each, Mike": a line in a hurry, not a customer's
 		}
 		if ( '' === $out['name'] && preg_match( '/(?:[\-\x{2013}\x{2014}\r\n]|[.!?]\s)\s*(\p{Lu}\p{Ll}[\pL\'\-]*(?:\s+\p{Lu}[\pL\'.\-]*)?)\s*[.!]?\s*\z/u', $s, $m ) && ZEST_Any_Words::may_be_a_name( $m[1] ) ) {
 			$out['name'] = $m[1];   // signed at the end: "... - Lee"
@@ -94,6 +109,13 @@ final class ZEST_Customer_Words {
 		return trim( implode( "\n", $jobs ) . ( $own ? "\n" . implode( ', ', $own ) : '' ) );
 	}
 
+	/** What a voice mail has around the work, written down by the phone: "uh", "I was calling about", "if you could give me a call back". */
+	private static function spoken( string $s ): string {
+		$s = (string) preg_replace( '/(?<![\pL\'])(?:uh+|um+|uhm|erm|hmm+)(?![\pL\'])[,\h]*/iu', '', $s );
+		$s = (string) preg_replace( '/[\h,.]*(?<![\pL\'])(?:(?:so|and|anyway)\h+)?(?:(?:if|when)\h+you\h+(?:could|can|would|get\h+a\h+chance)\h*,?\h*|please\h+|(?:could|can|would)\h+you\h+(?:please\h+)?)?(?:just\h+)?(?:give\h+(?:me|us)\h+a\h+(?:call|ring|shout)|call\h+(?:me|us)\h+back)(?:\h+back)?(?:\h+(?:that|when|as\h+soon|at\h+your|whenever|today|tomorrow)\b[^.!?\r\n]*)?(?=[\h]*(?:[.!?\r\n]|\z))/iu', '', $s );
+		return trim( (string) preg_replace( '/(\A|[.!?\r\n]\s*)(?:(?:and|so)\s+)?(?:i|we)(?:\s+(?:was|were|am|are)|\'m|\'re)\s+(?:just\s+)?(?:calling|texting|writing|reaching\s+out|messaging|emailing)\s+(?:you\s+)?(?:about|regarding|because\s+of)\s+/iu', '$1', $s ) );
+	}
+
 	/** What a contact form on a website sends: "Name: ...", "Phone: ...", "Message: ...". The labels go, and what they name is known. */
 	private static function form( string $s, array &$out, int &$is ): string {
 		$label = '/^[ \t]*(?:(?:your|full|customer|client|contact)[ \t]+)?(name|from|first[ \t]+name|last[ \t]+name|town|city|state|province|zip|zip[ \t]+code|postal[ \t]+code|subject|date|sent|to|cc|message|comments?|details?|description|request|project|job|service|notes?|phone|phone[ \t]+number|e?-?mail|address|street)[ \t]*:[ \t]*(.*)$/imu';
@@ -102,6 +124,7 @@ final class ZEST_Customer_Words {
 		}
 		++$is;
 		$name = array();
+		$s    = (string) preg_replace( '/\A(?:(?![^\r\n]{0,30}:)[^\r\n]*(?:\R|\z)){0,2}?[^\r\n:]*\b(?:new|web(?:site)?|contact|online)\b[^\r\n:]*\b(?:messages?|leads?|submission|inquiry|enquiry|requests?|form|quote|website)\b[^\r\n:]*[:.!]?[ \t]*\R/iu', '', $s );   // "New message from your website"
 		$s    = (string) preg_replace_callback( $label, static function ( array $m ) use ( &$out, &$name ): string {
 			$k = (string) preg_replace( '/\s+/u', ' ', strtolower( $m[1] ) );
 			$v = trim( $m[2] );
@@ -138,7 +161,7 @@ final class ZEST_Customer_Words {
 			if ( 1 !== preg_match( '/\pL{2}/u', $w ) ) {
 				continue;
 			}
-			$talk  = 1 === preg_match( self::TALK, $w ) || ( ! $asks && 1 === preg_match( self::POLITE, $said ) );
+			$talk  = 1 === preg_match( self::TALK, $w ) || ( ! $asks && 1 === preg_match( self::POLITE, $said ) ) || self::how_they_came( $w );
 			$all[] = array(
 				'said'  => $said,
 				'words' => $w,
@@ -160,18 +183,23 @@ final class ZEST_Customer_Words {
 		foreach ( $all as $a ) {
 			if ( $a['job'] && count( $jobs ) < self::MOST ) {
 				$jobs[] = $a['words'];
-			} elseif ( preg_match( '/\d|\S+\s+\S+\s+\S/u', $a['said'] ) && ! ( $a['talk'] && $a['asks'] ) && 1 !== preg_match( self::POLITE, $a['said'] ) && 1 !== preg_match( '/\A(?:when|what\s+time|how\s+soon|how\s+long|what\s+day)\b/iu', $a['said'] ) ) {
+			} elseif ( preg_match( '/\d|\S+\s+\S+\s+\S/u', $a['said'] ) && ! ( $a['talk'] && $a['asks'] ) && 1 !== preg_match( self::POLITE, $a['said'] ) && 1 !== preg_match( '/\A(?:when|what\s+time|how\s+soon|how\s+long|what\s+day)\b/iu', $a['said'] ) && ! self::how_they_came( $a['said'] ) ) {
 				$rest[] = $a['said'];
 			}
 		}
 		return $jobs;
 	}
 
+	/** "Riley Reed gave me your number", "is this Oak Street Handyman", "I found you online": nothing to do. */
+	private static function how_they_came( string $s ): bool {
+		return 1 === preg_match( '/\A(?:\pL[\pL\'\-]*\s+){1,4}(?:gave|recommended|referred|told|suggested|sent)\s+(?:me|us|you)\b|\b(?:your|ur)\s+(?:number|name|card|info|website|web\s?site|page|ad)\b|\A(?:is\s+this|am\s+i\s+(?:speaking|talking)|(?:i|we)\s+(?:found|saw)\s+you)\b/iu', $s );
+	}
+
 	/** One sentence as a line on a paper: without its question, its "my", and its end. */
 	private static function short( string $s ): string {
 		$s = (string) preg_replace( '/(?<=\pL{3})\s*[,.;\-]?\s*\b(?:can|could|would|will|when\s+can)\s+(?:you|someone|somebody)\b.*\z/isu', '', $s );   // "the door is torn, can you fix it?"
 		$s = (string) preg_replace( array( '/\A(?:my|our|an?|the)\s+(?=\pL{2})/iu', '/\b(?:my|our)\b/iu' ), array( '', 'the' ), $s );
-		$s = trim( (string) preg_replace( array( '/\?.*\z/su', '/\s+/u', '/\s+(?:please|pls)\W*\z/iu' ), array( '', ' ', '' ), $s ), " \t,.;:!?-" );
+		$s = trim( (string) preg_replace( array( '/\?.*\z/su', '/\s+/u', '/\s+(?:please|pls)\W*\z/iu', '/(?<=\pL)\s+for\s+(?:me|us)\W*\z/iu' ), array( '', ' ', '', '' ), $s ), " \t,.;:!?-" );
 		if ( mb_strlen( $s ) > self::LONGEST ) {
 			$s = trim( (string) preg_replace( '/\s+\S*\z/u', '', mb_substr( $s, 0, self::LONGEST ) ), " \t,.;:!?-" );
 		}

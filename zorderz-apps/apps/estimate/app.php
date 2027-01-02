@@ -6,7 +6,7 @@
  *   the CRM. What the Ai is told is put together for each call from the Business Profile,
  *   the Item Engine's catalog and prices, the roster and the business's own rules. How the
  *   business writes its paperwork (its own first and last lines, rounding, reference codes) is applied to the finished estimate by ZDZ_Doc_Conventions.
- * Version:     1.34.1
+ * Version:     1.35.0
  * Author:      Zorderz
  * License:     GPL-2.0-or-later
  * License URI: https://www.gnu.org/licenses/gpl-2.0.html
@@ -55,7 +55,7 @@ if ( ! defined( 'ABSPATH' ) ) {
 require_once dirname( __DIR__, 2 ) . '/class-loader.php';
 
 /* ── Identity ──────────────────────────────────────────────────────── */
-define( 'ZEST_VERSION', '1.34.1' );
+define( 'ZEST_VERSION', '1.35.0' );
 define( 'ZEST_FILE', __FILE__ );
 define( 'ZEST_DIR', plugin_dir_path( __FILE__ ) );
 define( 'ZEST_URL', plugin_dir_url( __FILE__ ) );
@@ -195,6 +195,7 @@ zdz_app_file( ZEST_DIR . 'includes/class-zest-screen-lines.php' );
 zdz_app_file( ZEST_DIR . 'includes/class-zest-put-lines.php' );
 zdz_app_file( ZEST_DIR . 'includes/class-zest-known-here.php' );
 zdz_app_file( ZEST_DIR . 'includes/class-zest-usual.php' );
+zdz_app_file( ZEST_DIR . 'includes/class-zest-customers.php' );
 zdz_app_file( ZEST_DIR . 'includes/class-zest-crm-keep.php' );
 zdz_app_file( ZEST_DIR . 'includes/class-zest-estimate-photos.php' );
 zdz_app_file( ZEST_DIR . 'includes/class-zest-lead-stub.php' );
@@ -397,6 +398,7 @@ add_action( 'plugins_loaded', function () {
 	ZEST_Put_Lines::init();
 	ZEST_Known_Here::init();
 	ZEST_Usual::init();
+ZEST_Customers::init();
 	add_filter( 'zest_parse_input', array( 'ZEST_Any_Words', 'gates' ), 5 );   // "fix the gate 200" is a price, before codes are cut
 	ZEST_Estimate_Photos::init();
 	ZEST_Crm_Keep::init();

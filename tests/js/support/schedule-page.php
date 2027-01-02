@@ -2,7 +2,7 @@
 /**
  * What the server hands the Schedule's page, for the page-script tests: `words` (the booking sheet's and the week
  * board's), `widget` (the calendar's HTML and what its script reads; `widget-no-invites`: with the box for email
- * addresses taken off) or `fields` (what each request of an account in
+ * addresses taken off; `widget-one`: for somebody who works alone) or `fields` (what each request of an account in
  * Privacy View may carry), from the app's own classes.
  * Run: php tests/js/support/schedule-page.php words
  */
@@ -53,7 +53,13 @@ $GLOBALS['zdz_test_current_user'] = 3;
 $GLOBALS['zdz_test_user_roles']   = array( 3 => array( 'zdz_tech' ) );
 $GLOBALS['zdz_test_user_caps']    = array( 3 => array( 'zdz_access_app' ) );
 $GLOBALS['page']                  = array();
-if ( in_array( $argv[1] ?? '', array( 'widget', 'widget-no-invites' ), true ) ) {
+if ( in_array( $argv[1] ?? '', array( 'widget', 'widget-no-invites', 'widget-one' ), true ) ) {
+	if ( 'widget-one' === $argv[1] ) {
+		/** What Jobs answers for somebody who works alone. */
+		final class ZJOB_Book { // phpcs:ignore Generic.Classes.OpeningBraceSameLine, Universal.Files.SeparateFunctionsFromOO -- a stand-in
+			public static function on( int $uid ): bool { return true; }
+		}
+	}
 	if ( 'widget-no-invites' === $argv[1] ) {
 		$GLOBALS['zdz_test_options'][ ZSCH_Editor::OPT_INVITES ] = 'no';
 	}

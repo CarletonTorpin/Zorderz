@@ -36,6 +36,9 @@ final class ZEST_Accept_Record {
 		add_action( 'wp_ajax_zest_find_mine', array( __CLASS__, 'ajax_find' ) );
 		add_action( 'zagr_signed', array( __CLASS__, 'signed' ), 10, 2 );
 		add_action( 'zagr_signature_undone', array( __CLASS__, 'unsigned' ) );
+		add_action( 'wp_ajax_zest_said_no', array( __CLASS__, 'ajax_said_no' ) );
+		add_action( 'zjob_estimate_made_job', array( __CLASS__, 'made_job' ), 10, 2 );
+		add_filter( 'zest_said_yes', array( __CLASS__, 'said_yes' ), 10, 2 );
 	}
 
 	/* ------------------------------------------------------------ the line in the notes */
@@ -143,7 +146,9 @@ final class ZEST_Accept_Record {
 			$no  = is_array( $now ) ? self::refusal( $now ) : null;
 			return array( 'ok' => false ) + ( $no ? $no : array( 'code' => 'not_saved', 'message' => __( 'It could not be recorded just now. Try again in a minute.', 'zorderz' ) ) );
 		}
-		self::write_line( $id, self::line( self::who( $uid ), self::date() ) );
+		if ( ! ZEST_Sheet::alone() ) {   // who recorded it matters where there is more than one
+			self::write_line( $id, self::line( self::who( $uid ), self::date() ) );
+		}
 		$told = class_exists( 'ZEST_Later' ) && ZEST_Later::must_wait( $row, $uid ) ? 'silent' : self::tell( (string) ( $row['billing_doc_id'] ?? '' ) );
 		if ( 'silent' === $told ) {
 			$told = class_exists( 'ZEST_Later' ) && ZEST_Later::accepted( $row, $uid ) ? 'later' : 'not_told';
@@ -230,6 +235,80 @@ final class ZEST_Accept_Record {
 			wp_send_json_error( array( 'code' => $r['code'], 'message' => $r['message'] ) );
 		}
 		wp_send_json_success( array( 'message' => $r['message'], 'billing' => $r['billing'] ) );
+	}
+
+	/* ------------------------------------------------------------ by making it a job (one person) */
+
+	/** Somebody who works alone made a job of it ("They said yes"): that is the customer's yes. A team's yes is recorded by whoever heard it. */
+	public static function made_job( $estimate_id, $uid = 0 ): void {
+		try {
+			$row = ZEST_Sheet::alone() && (int) $uid > 0 ? ZEST_Access::row( (int) $estimate_id ) : null;
+			if ( is_array( $row ) && null === self::refusal( $row ) && ZEST_Access::may_open( $row, (int) $uid ) ) {
+				self::mark( $row, (int) $uid );
+			}
+		} catch ( \Throwable $e ) {
+			error_log( 'Zorderz Estimates: a yes was not recorded on estimate id ' . (int) $estimate_id . ' (' . get_class( $e ) . ').' );
+		}
+	}
+
+	/**
+	 * zest_said_no { id, back }: the customer of somebody who works alone said no, so nobody waits for them or asks them again.
+	 * back: it is open again. A team records a no as the outcome of a follow-up.
+	 */
+	public static function ajax_said_no(): void {
+		list( , $row ) = ZEST_Access::load_owned( 'id', true );
+		$back = isset( $_POST['back'] ) && '1' === $_POST['back']; // phpcs:ignore WordPress.Security.NonceVerification.Missing -- nonce verified in ZEST_Access::load_owned() above
+		if ( ! self::says_no( $row ) ) {
+			wp_send_json_error( array( 'message' => __( 'That cannot be recorded on this estimate.', 'zorderz' ) ), 403 );
+		}
+		global $wpdb;
+		$t = ZEST_DB::estimates_table();
+		if ( $back ) {
+			$wpdb->query( $wpdb->prepare( "UPDATE {$t} SET status = CASE WHEN sent_at IS NOT NULL THEN 'sent' ELSE 'created' END WHERE id = %d AND status = 'declined'", (int) $row['id'] ) ); // phpcs:ignore WordPress.DB.PreparedSQL.InterpolatedNotPrepared,WordPress.DB.DirectDatabaseQuery -- this app's own table name
+		} else {
+			$wpdb->query( $wpdb->prepare( "UPDATE {$t} SET status = 'declined' WHERE id = %d AND accepted_at IS NULL AND status NOT IN ( 'accepted', 'converted', 'void', 'imported' )", (int) $row['id'] ) ); // phpcs:ignore WordPress.DB.PreparedSQL.InterpolatedNotPrepared,WordPress.DB.DirectDatabaseQuery -- this app's own table name
+		}
+		$now = ZEST_Access::row( (int) $row['id'] );
+		if ( ! is_array( $now ) || $back === self::said_no( $now ) ) {
+			wp_send_json_error( array( 'message' => __( 'It could not be recorded just now. Try again in a minute.', 'zorderz' ) ), 409 );
+		}
+		wp_send_json_success( array( 'message' => $back ? __( 'It is open again.', 'zorderz' ) : __( 'Noted. You find it under History.', 'zorderz' ) ) );
+	}
+
+	/** Did the customer say no, with nothing that came after it? */
+	public static function said_no( array $row ): bool {
+		return 'declined' === (string) ( $row['status'] ?? '' ) && empty( $row['accepted_at'] );
+	}
+
+	/** May a no be recorded on it: one person, and an estimate that is kept here only. */
+	public static function says_no( array $row ): bool {
+		return ZEST_Sheet::alone() && '' === (string) ( $row['billing_doc_id'] ?? '' ) && null === self::refusal( $row );
+	}
+
+	/** Filter zest_said_yes: of these estimates, whose customer said yes, or no, or has not got it, and which are off the lists: [ id => 'yes' | 'billed' | 'no' | 'unsent' | 'off' ]. */
+	public static function said_yes( $out, $ids ): array {
+		$out = is_array( $out ) ? $out : array();
+		$ids = array_values( array_filter( array_map( 'intval', (array) $ids ) ) );
+		if ( ! $ids ) {
+			return $out;
+		}
+		global $wpdb;
+		$t  = ZEST_DB::estimates_table();
+		$in = implode( ',', array_fill( 0, count( $ids ), '%d' ) );
+		foreach ( (array) $wpdb->get_results( $wpdb->prepare( "SELECT id, status, accepted_at, sent_at FROM {$t} WHERE id IN ( {$in} )", $ids ), ARRAY_A ) as $r ) { // phpcs:ignore WordPress.DB.PreparedSQL,WordPress.DB.PreparedSQLPlaceholders,WordPress.DB.DirectDatabaseQuery -- this app's own table name, and one placeholder for each id
+			if ( 'void' === (string) $r['status'] ) {
+				$out[ (int) $r['id'] ] = 'off';
+			} elseif ( 'converted' === (string) $r['status'] ) {
+				$out[ (int) $r['id'] ] = 'billed';
+			} elseif ( 'accepted' === (string) $r['status'] || ! empty( $r['accepted_at'] ) ) {
+				$out[ (int) $r['id'] ] = 'yes';
+			} elseif ( 'declined' === (string) $r['status'] ) {
+				$out[ (int) $r['id'] ] = 'no';
+			} elseif ( ! ZEST_Lists::was_sent( $r ) ) {
+				$out[ (int) $r['id'] ] = 'unsent';
+			}
+		}
+		return $out;
 	}
 
 	/* ------------------------------------------------------------ by signing the agreement */

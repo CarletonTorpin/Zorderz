@@ -2,11 +2,13 @@
  * New estimate for whoever works alone: what makes it quick, and what makes it know more each time it is used.
  *
  *   usual( host, input )     what they do most, with its price, from the estimates they already wrote: a tap puts it in the box
- *   mark( c ), row( c, i )   a line that has no words or no price yet asks for it where it stands, and nowhere else
+ *   mark( c ), row( c, i )   a line that has no words or no price yet asks for it where it stands, and nowhere else; one at a price by the
+ *                            hour or the foot asks how many, where nobody said so
  *   missing( c ), to( c, i ) the first line that still waits for one, and the box it waits for
  *   people( c, o )           customers they wrote to before, while a name or a number is typed: a tap fills in the rest
  *   town( c )                the state that went with this town the last time
- *   tax( c, again )          a tax that was typed ("tax 8%") and is not charged yet: one press, and it stands on every estimate
+ *   tax( c, again )          a tax that was typed ("tax 8%") and is not charged yet: one press, and it stands on every estimate. Of
+ *                            "plus tax" nobody knows how much: that is asked
  *
  * new.js asks these where ZESTEasy.on() says so, and draws the page; the server knows what is known (ZEST_Usual, ZDZ_Setup).
  * Text is written as text, never as markup. T( 'a sentence' ) says it in the site's language (ZEST_Script_Words).
@@ -61,12 +63,12 @@
 		if ( ! on() ) { return; }
 		c.est.line_items.forEach( function ( li, i ) {
 			if ( li.pb || li.is_discount || li.included || ( c.marks[ i ] && c.marks[ i ].ask ) ) { return; }
-			var words = ! String( li.description || '' ).trim(), price = ! Number( li.unit_price );
-			if ( words || price ) { ( c.marks[ i ] = c.marks[ i ] || {} ).ask = { words: words, price: price, typed: '' }; }
+			var words = ! String( li.description || '' ).trim(), price = ! Number( li.unit_price ), many = li.how_many || '';
+			if ( words || price || many ) { ( c.marks[ i ] = c.marks[ i ] || {} ).ask = { words: words, price: price, many: many, typed: '' }; }
 		} );
 	}
 
-	/** The first one that still waits: { i, what: 'words' or 'price' }, or null. */
+	/** The first one that still waits: { i, what: 'words', 'price' or 'many' }, or null. */
 	function missing( c ) {
 		if ( ! on() ) { return null; }
 		for ( var i = 0; i < c.est.line_items.length; i++ ) {
@@ -74,6 +76,7 @@
 			if ( ! a || li.included ) { continue; }
 			if ( ! String( li.description || '' ).trim() ) { return { i: i, what: 'words' }; }
 			if ( ! Number( li.unit_price ) ) { return { i: i, what: 'price' }; }
+			if ( li.how_many ) { return { i: i, what: 'many' }; }
 		}
 		return null;
 	}
@@ -84,6 +87,12 @@
 		box.focus();
 		if ( box.scrollIntoView ) { box.scrollIntoView( { block: 'center' } ); }
 		return true;
+	}
+
+	/** "New bulb 8": the number at the end may be what it costs: { words, price }, or null. */
+	function atEnd( li ) {
+		var m = /^(.*[^\d\s].*?)\s+(\d+(?:[.,]\d{1,2})?)$/.exec( String( li.description || '' ).trim() ), n = m ? Number( K().figure( m[ 2 ], true ) ) : 0;
+		return n > 0 ? { words: m[ 1 ], price: n } : null;
 	}
 
 	/** Are they typing in one of these boxes? Then nothing is drawn over it. */
@@ -105,12 +114,16 @@
 			x.value = value;
 			x.placeholder = like;
 			x.maxLength = what === 'words' ? 200 : 20;
-			if ( what === 'price' ) { x.inputMode = 'decimal'; }
+			if ( what !== 'words' ) { x.inputMode = 'decimal'; }
 			x.setAttribute( 'data-ask', i + ':' + what );
 			x.addEventListener( 'input', function () {
 				var l_ = now();
 				if ( ! l_ ) { return; }
-				if ( what === 'words' ) { l_.description = x.value.trim(); delete l_.maybe_name; delete l_.said; } else {
+				if ( what === 'words' ) { l_.description = x.value.trim(); delete l_.maybe_name; delete l_.said; } else if ( what === 'many' ) {
+					var q = Number( K().figure( x.value, false ) );
+					l_.quantity = q > 0 ? q : 1;
+					if ( q > 0 ) { delete l_.how_many; } else { l_.how_many = a.many; }
+				} else {
 					var n = K().figure( x.value, true );
 					a.typed = x.value;
 					l_.unit_price = n === '' ? 0 : Math.max( 0, Number( n ) );
@@ -119,7 +132,11 @@
 				l_.confidence = 100;
 				o.sum();
 			} );
-			x.addEventListener( 'change', function () { o.again(); } );
+			x.addEventListener( 'change', function () {
+				var l_ = now(), e = what === 'price' && l_ ? atEnd( l_ ) : null;
+				if ( e && e.price === Number( l_.unit_price ) ) { l_.description = e.words; }   // it was the price: it is no part of the words any more
+				o.again();
+			} );
 			x.addEventListener( 'blur', function () { setTimeout( function () { if ( ! typing( c ) && c.drawLater ) { o.lines(); } }, 150 ); } );
 			x.addEventListener( 'keydown', function ( e ) {
 				if ( e.key !== 'Enter' ) { return; }
@@ -132,7 +149,30 @@
 			return x;
 		}
 		if ( a.words ) { box( 'words', T( 'What is it for?' ), li.description || '', T( 'Fix the fence' ) ); }
-		if ( a.price ) { box( 'price', Number( li.quantity ) > 1 ? T( 'What does one cost?' ) : T( 'What does it cost?' ), a.typed || ( Number( li.unit_price ) ? K().typed( String( li.unit_price ) ) : '' ), K().money( 120 ) ); }
+		var unit = /\(per (hour|day)\)$/.exec( String( li.description || '' ).trim() );
+		if ( a.price ) { box( 'price', unit ? ( unit[ 1 ] === 'hour' ? T( 'What does one hour cost?' ) : T( 'What does one day cost?' ) ) : ( Number( li.quantity ) > 1 ? T( 'What does one cost?' ) : T( 'What does it cost?' ) ), a.typed || ( Number( li.unit_price ) ? K().typed( String( li.unit_price ) ) : '' ), K().money( 120 ) ); }
+		if ( a.many ) { box( 'many', T( 'How many %s?', a.many ), li.how_many ? '' : K().typed( String( li.quantity ) ), '3' ); }
+		if ( li.how_many ) {
+			f.appendChild( K().btn( T( 'Just one' ), 'zest-btn-secondary', function () {
+				delete now().how_many;
+				delete c.marks[ i ].ask;
+				o.lines();
+				o.again();
+			} ) );
+		}
+		var last = a.price && ! Number( li.unit_price ) ? atEnd( li ) : null;
+		if ( last ) {
+			f.appendChild( K().btn( T( 'It is %s', K().money( last.price ) ), 'zest-btn-secondary', function () {
+				var l = now();
+				l.description = last.words;
+				l.unit_price = last.price;
+				l.own_price = true;
+				l.confidence = 100;
+				delete c.marks[ i ].ask;
+				o.lines();
+				o.again();
+			} ) );
+		}
 		if ( a.price && ! Number( li.unit_price ) && c.est.line_items.some( function ( x ) { return Number( x.unit_price ) > 0; } ) ) {   // "and haul it away"
 			f.appendChild( K().btn( T( 'It is included' ), 'zest-btn-secondary', function () {
 				var l = now();
@@ -164,8 +204,8 @@
 
 	/**
 	 * o: { typed: what stands in the box they are in, or undefined when the estimate was just read; box: which one; host(): the place
-	 * under it; fill(): the boxes are drawn again; off(): this question is an old one }. By the very number or address the rest is filled in at once, and that is said; by a name it is a tap:
-	 * two customers can have the same one.
+	 * under it; fill(): the boxes are drawn again; off(): this question is an old one }. By the very number or address, or by a whole name that only one of them has, the rest is filled in at once, and that is said,
+	 * with a way back; by a part of a name it is a tap: two customers can have the same one.
 	 */
 	function people( c, o ) {
 		var w = c.est.customer, q = o.typed !== undefined ? o.typed : ( digits( w.phone ).length >= 7 ? w.phone : ( w.email || w.name || '' ) );
@@ -185,7 +225,7 @@
 				take( sure[ 0 ] );
 				host = o.host();   // the boxes were drawn again
 				var line = K().h( 'div', 'zest-picked' );
-				line.appendChild( K().h( 'span', '', T( 'Filled in from estimate #%s.', sure[ 0 ].number ) ) );
+				line.appendChild( K().h( 'span', '', sure[ 0 ].number ? T( 'Filled in from estimate #%s.', sure[ 0 ].number ) : T( 'Filled in from an earlier visit.' ) ) );
 				line.appendChild( K().btn( T( 'Undo' ), 'zest-btn-secondary', function () { Object.keys( w ).forEach( function ( k ) { delete w[ k ]; } ); Object.assign( w, was ); o.fill(); } ) );
 				host.appendChild( line );
 				return;
@@ -218,18 +258,32 @@
 	/* ------------------------------------------------------------ a tax that was typed */
 
 	function tax( c, again ) {
-		var t = c.taxTyped, S = window.ZDZSetup, has = ( c.tax && c.tax.rows ) || [];
-		if ( ! t ) { return null; }
+		var t = c.taxTyped, S = window.ZDZSetup, has = ( c.tax && c.tax.rows ) || [], n = null;
+		if ( ! t || ( ! t.percent && has.length ) ) { return null; }   // "plus tax", and it is on it already
+		if ( ! t.percent ) {
+			if ( ! S || ! S.tax || ! S.may() ) { return null; }
+			n = K().h( 'input', 'zest-input zest-tax-much' );
+			n.type = 'text';
+			n.inputMode = 'decimal';
+			n.maxLength = 7;
+			n.setAttribute( 'aria-label', T( 'How much is the tax, in percent?' ) );
+			n.placeholder = '8.25';
+		}
 		var pct = K().typed( String( t.percent ) ) + '%';
 		if ( has.length ) { return has.some( function ( r ) { return String( r.label ).indexOf( pct ) !== -1 || String( r.label ).indexOf( pct.replace( '%', ' %' ) ) !== -1; } ) ? null : K().h( 'div', 'zest-hint', T( 'You typed a tax of %1$s. What you charge is on it: %2$s.', pct, has.map( function ( r ) { return r.label; } ).join( ', ' ) ) ); }
 		if ( ! S || ! S.tax || ! S.may() ) { return null; }
-		var row = K().h( 'div', 'zest-picked' ), b;
-		row.appendChild( K().h( 'span', '', T( '%1$s (%2$s) is not on it yet.', t.name, pct ) ) );
+		var row = K().h( 'div', 'zest-picked' + ( n ? ' zest-tax-ask' : '' ) ), b, said = K().h( 'div', '' );
+		row.appendChild( K().h( 'span', '', n ? T( 'You wrote "plus tax". How much is it, in percent?' ) : T( '%1$s (%2$s) is not on it yet.', t.name, pct ) ) );
+		if ( n ) { row.appendChild( n ); n.addEventListener( 'keydown', function ( e ) { if ( e.key === 'Enter' ) { e.preventDefault(); b.click(); } } ); }
 		b = K().btn( T( 'Put it on my estimates' ), 'zest-btn-secondary', function () {
+			var much = n ? Number( K().figure( n.value.replace( '%', '' ).trim(), false ) ) : t.percent;
+			said.innerHTML = '';
+			if ( ! ( much > 0 && much <= 30 ) ) { said.appendChild( K().h( 'div', 'zest-note is-error', T( 'Type a number like 8 or 8.25.' ) ) ); n.focus(); return; }
 			b.disabled = true;
-			S.tax( t.name, t.percent ).then( function () { again(); }, function ( e ) { b.disabled = false; row.appendChild( K().h( 'div', 'zest-note is-error', ( e && e.message ) || T( 'That did not save. Try again.' ) ) ); } );
+			S.tax( t.name, much ).then( function () { again(); }, function ( e ) { b.disabled = false; said.innerHTML = ''; said.appendChild( K().h( 'div', 'zest-note is-error', ( e && e.message ) || T( 'That did not save. Try again.' ) ) ); } );
 		} );
 		row.appendChild( b );
+		row.appendChild( said );
 		return row;
 	}
 

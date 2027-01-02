@@ -168,7 +168,9 @@
 		function visit(v, lead) {
 			var card = el('div', 'zsch-bd-card zsch-bd-card--' + (v.kind || 'other') + (lead ? '' : ' is-helper'));
 			card.setAttribute('data-visit', String(v.id));
-			var tap = v.project_id
+			var tap = v.job_id && typeof window.openApp === 'function'
+				? function () { window.openApp('jobs', { job: v.job_id }); }   // one person: the visit is its job
+				: v.project_id
 				? function () { openProject(v.project_id); }
 				: (!got.read_only && !v.test && typeof window.zschOpenAppointment === 'function'
 					? function () { window.zschOpenAppointment(v.id, v.date); }
@@ -238,6 +240,9 @@
 
 		/* ── the week ──────────────────────────────────────────────── */
 
+		/** One person, whose visits are booked with the button at the top: no second one, and no name above each day. */
+		function alone() { return !!window.ZJOBBook && (got.people || []).length < 2; }
+
 		function person(p) {
 			var h = el('div', 'zsch-bd-who');
 			var dot = el('span', 'zsch-bd-dot', V.initials(p));
@@ -261,7 +266,7 @@
 			if (!days.length) { return; }
 			label.textContent = V.week(days[0].date, days[days.length - 1].date);
 			now.hidden = days.some(function (d) { return d.date === got.today; });   // the way back, for another week only
-			add.hidden = !(got.can_book && got.can_search && window.ZSCHBook);
+			add.hidden = alone() || !(got.can_book && got.can_search && window.ZSCHBook);
 			var one = phone(), side = grid.scrollLeft;
 			root.classList.toggle('is-phone', one);
 			grid.textContent = '';
@@ -351,13 +356,14 @@
 			head.appendChild(arrow(1, 'next_day', function () { step(1); }));
 			grid.appendChild(head);
 
+			root.setAttribute('data-shows', day.date);   // "+ Book" begins on it
 			var list = el('div', 'zsch-bd-list');
 			people.forEach(function (p) {
 				var cards = cardsFor(+p.user_id, day.date);
 				if (p.former && !cards.length) { return; }   // here for the visit alone
 				var r = el('div', 'zsch-bd-row');
 				r.setAttribute('data-user', String(p.user_id));
-				r.appendChild(person(p));
+				if (!alone()) { r.appendChild(person(p)); }
 				r.appendChild(cell('div', cards, t('free')));
 				list.appendChild(r);
 			});

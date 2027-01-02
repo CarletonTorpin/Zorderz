@@ -541,3 +541,36 @@ test('without the theme\'s kit nothing is drawn and nothing breaks', { skip }, a
   p.notes.mine();
   assert.equal(p.asked.length, 0);
 });
+
+/* ------------------------------------------------------------------ somebody who works alone */
+
+const ONE = PHP ? fromPhp([], true) : null;
+const one = () => ({ i18n: ONE.i18n, remind: ONE.remind, alone: 'on' });
+
+test('alone: nothing is said about who sees a note, a job that is none, or a place; the day it comes back on is', { skip }, async () => {
+  const kept = aNote({ id: 21, body: 'Call Pat on Tuesday', fix: 'none', when: { kind: 'date', date: '2026-11-24', words: 'On Tue, Nov 24' } });
+  const p = page(one(), { answers: { znote_today: { items: [], more: 0 }, znote_add: { note: kept, ask: [], said: [] } } });
+  const w = await p.card();
+  await p.press('Note', w);   // this page's card is the test's own; the server writes "New note" on theirs (NotesAloneTest)
+  assert.match(p.text(), /Say a day in it \("call Pat on Tuesday"\), and it comes back on that day\./);
+  p.top().body.querySelector('textarea').value = 'Call Pat on Tuesday';
+  await p.press('Save');
+  const says = p.text(p.top().el);
+  assert.match(says, /On Tue, Nov 24\. It stands on your home screen that day\./);
+  assert.match(says, /No reminder.*On a day/, 'and it can be taken back');
+  assert.doesNotMatch(says, /Just you|Your note|No job|location/);
+});
+
+test('alone: what came up today opens from the home screen, and Done is its end', { skip }, async () => {
+  const p = page(one(), { answers: { znote_today: { items: [], more: 0 }, znote_one: { note: aNote({ id: 21, body: 'Call Pat' }) }, znote_done: { done: true } } });
+  await p.card();
+  p.document.on.zdz_app_launch.forEach((f) => f({ detail: { appId: 'zdz-notes', options: { note: 21 } } }));
+  await settle();
+  assert.match(p.text(p.top().el), /Call Pat/);
+  await p.press('Done', p.top().el);
+  assert.deepEqual(p.calls('znote_done').map((x) => [String(x.fields.id), x.fields.done]), [['21', 1]]);
+  assert.equal(p.top(), undefined);
+  for (const o of [{ appId: 'jobs', options: { note: 21 } }, { appId: 'zdz-notes', options: { note: 'x' } }, { appId: 'zdz-notes' }]) { p.document.on.zdz_app_launch.forEach((f) => f({ detail: o })); }
+  await settle();
+  assert.equal(p.calls('znote_one').length, 1, 'nothing else opens a note');
+});

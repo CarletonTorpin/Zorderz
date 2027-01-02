@@ -42,8 +42,8 @@
 .zest-who-more > summary { cursor: pointer; min-height: 44px; display: flex; align-items: center; color: var(--sys-brand); font-weight: 600; }
 .zest-who-more > summary::before { content: "+"; margin-right: 8px; font-weight: 700; }
 .zest-who-more[open] > summary::before { content: "\2212"; }
-.zest-new-acts .zest-keep-prices { display: flex; align-items: center; gap: 10px; min-height: 44px; margin-top: 12px; cursor: pointer; }
-.zest-new-acts .zest-keep-prices input { width: 22px; height: 22px; flex: none; accent-color: var(--sys-brand, Highlight); }
+.zest-new-acts .zest-keep-prices, .zest-new-acts .zest-usual-price { display: flex; align-items: center; gap: 10px; min-height: 44px; margin-top: 12px; cursor: pointer; }
+.zest-new-acts .zest-keep-prices input, .zest-new-acts .zest-usual-price input { width: 22px; height: 22px; flex: none; accent-color: var(--sys-brand, Highlight); }
 .zest-line { display: flex; justify-content: space-between; gap: 8px; padding: 8px 0; border-bottom: 1px solid var(--sys-border, #f0f0f1); }
 .zest-line-meta { color: var(--sys-text-ter, #646970); font-size: .9em; }
 .zest-line-price { font-variant-numeric: tabular-nums; text-align: right; }

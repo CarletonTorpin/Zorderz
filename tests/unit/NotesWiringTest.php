@@ -25,7 +25,7 @@ foreach ( array( 'zorderz/inc/interface-zdz-app.php', 'zorderz/inc/class-zdz-bus
 if ( ! defined( 'ZNOTE_APP_ID' ) ) {
 	define( 'ZNOTE_APP_ID', 'zdz-notes' );
 }
-foreach ( array( 'db', 'notes', 'mkt', 'today', 'pack', 'remind', 'read', 'privacy-view', 'app' ) as $zdz_notes_f ) {
+foreach ( array( 'db', 'notes', 'mkt', 'today', 'pack', 'remind', 'read', 'privacy-view', 'alone', 'app' ) as $zdz_notes_f ) {
 	require_once $zdz_notes_root . '/zorderz-apps/apps/notes/includes/class-znote-' . $zdz_notes_f . '.php';
 }
 unset( $zdz_notes_root, $zdz_notes_f );

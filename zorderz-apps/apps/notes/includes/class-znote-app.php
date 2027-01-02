@@ -39,7 +39,7 @@ class ZNOTE_App implements \Zorderz\Widget_App_Interface {
 		}
 		$html = '<div class="znote-w" data-zdz-ask="off">'
 			. '<div class="znote-w-bar">'
-			. '<button type="button" class="zdz-btn zdz-btn--primary znote-new" data-znote="new">' . esc_html__( 'Note', 'zorderz' ) . '</button>'
+			. '<button type="button" class="zdz-btn zdz-btn--primary znote-new" data-znote="new">' . esc_html( ZNOTE_Alone::on() ? __( 'New note', 'zorderz' ) : __( 'Note', 'zorderz' ) ) . '</button>'
 			. '<button type="button" class="zdz-btn zdz-btn--quiet znote-mine" data-znote="mine">' . esc_html__( 'My notes', 'zorderz' ) . '</button>'
 			. '</div>'
 			. '<div class="znote-today" aria-live="polite"></div>'
@@ -51,13 +51,27 @@ class ZNOTE_App implements \Zorderz\Widget_App_Interface {
 			. "else if(++n<150){setTimeout(boot,60);}}boot();document.addEventListener('zdz_widgets_rendered',boot,{once:true});})();</script>";
 	}
 
+	/** @return array<string,string> what reads differently where nobody else is there */
+	private static function words_alone(): array {
+		return array(
+			'note'        => __( 'New note', 'zorderz' ),
+			'keptWith'    => __( 'It is kept with %s.', 'zorderz' ),
+			'keptWithMkt' => __( 'It is kept with this sign, trailer or walk.', 'zorderz' ),
+			'keptWithJob' => __( 'It is kept with this job.', 'zorderz' ),
+			'findsJob'    => __( 'Say a day in it ("call Pat on Tuesday"), and it comes back on that day.', 'zorderz' ),
+			'noNotes'     => __( 'No notes yet. Press New note to write one.', 'zorderz' ),
+			/* translators: %s: the day ("On Tue, Jan 5") */
+			'shows'       => __( '%s. It stands on your home screen that day.', 'zorderz' ),
+		);
+	}
+
 	/**
 	 * Every word the page script shows, by key: the script holds none of its own. %s and %d stand for what is put in.
 	 *
 	 * @return array<string,string>
 	 */
 	public static function words(): array {
-		return array(
+		return ( ZNOTE_Alone::on() ? self::words_alone() : array() ) + array(
 			// the Note sheet
 			'note'            => __( 'Note', 'zorderz' ),
 			'yourNote'        => __( 'Your note', 'zorderz' ),

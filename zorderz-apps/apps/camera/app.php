@@ -2,7 +2,7 @@
 /**
  * Plugin Name: Zorderz Camera
  * Description: Take photos and video from any phone. Everything is kept in Media, where the other apps find it.
- * Version: 1.14.0
+ * Version: 1.15.0
  * Author: Zorderz
  *
  * Behaviour, in short:
@@ -38,7 +38,7 @@
 if ( ! defined( 'ABSPATH' ) ) exit;
 require_once dirname( __DIR__, 2 ) . '/class-loader.php';
 
-define( 'ZCAM_VERSION', '1.14.0' );
+define( 'ZCAM_VERSION', '1.15.0' );
 define( 'ZCAM_PLUGIN_URL', plugin_dir_url( __FILE__ ) );
 define( 'ZCAM_NONCE', 'zcam_nonce_v1' );
 
@@ -402,7 +402,7 @@ function zcam_ajax_save_photo() {
 	}
 
 	// The Job, only when the camera was opened from one: the person's own statement, not a guess.
-	$job_id = isset( $_POST['job_id'] ) ? absint( $_POST['job_id'] ) : 0;
+	$job_id = zcam_photo_job( isset( $_POST['job_id'] ) ? absint( $_POST['job_id'] ) : 0, $captured_at ); // phpcs:ignore WordPress.Security.NonceVerification.Missing -- the nonce was checked at the top of this function
 
 	// Optional per-photo note → description.
 	// Mirrors the Media app's 2000-char cap on description.
@@ -494,7 +494,31 @@ function zcam_ajax_save_photo() {
 	zcam_photo_saved( (int) $media['id'], $job_id, (int) get_current_user_id() );
 	zcam_photo_for( (int) $media['id'], $for, (int) get_current_user_id(), is_array( $verdict ) ? $verdict : null );
 
-	wp_send_json_success( [ 'media_id' => $media['id'], 'title' => $media['title'] ] + zcam_reply_addresses( (int) $media['id'], (string) $url, (string) $thumb ) );
+	wp_send_json_success( [ 'media_id' => $media['id'], 'title' => $media['title'], 'job_says' => zcam_photo_job_words( $job_id ) ] + zcam_reply_addresses( (int) $media['id'], (string) $url, (string) $thumb ) );
+}
+
+/**
+ * The Job a photo belongs to. $job_id is the one the camera was opened from, the person's own statement; without one Jobs may
+ * know it (one person who has started one job is at that job), on the filter zcam_photo_job.
+ *
+ * @param string $captured_at when it was taken, as the phone says it: an old photo belongs to no job that goes on now
+ */
+function zcam_photo_job( int $job_id, string $captured_at = '' ): int {
+	try {
+		return $job_id > 0 ? $job_id : max( 0, (int) apply_filters( 'zcam_photo_job', 0, (int) get_current_user_id(), $captured_at ) );
+	} catch ( \Throwable $e ) {
+		error_log( 'ZCAM save: a zcam_photo_job listener failed (' . get_class( $e ) . ').' );
+		return $job_id;
+	}
+}
+
+/** "Saved to Riley Reed's job.", or ''. */
+function zcam_photo_job_words( int $job_id ): string {
+	try {
+		return $job_id > 0 ? (string) apply_filters( 'zcam_photo_job_words', '', $job_id, (int) get_current_user_id() ) : '';
+	} catch ( \Throwable $e ) {
+		return '';
+	}
 }
 
 /**
@@ -748,7 +772,7 @@ function zcam_ajax_video_finalize() {
 	$gps_lng      = zcam_posted_coord( 'gps_lng', 180.0 );
 	$geo_source   = isset( $_POST['geo_source'] ) ? sanitize_key( $_POST['geo_source'] ) : '';
 	$time_source  = isset( $_POST['time_source'] ) ? sanitize_key( $_POST['time_source'] ) : '';
-	$job_id       = isset( $_POST['job_id'] ) ? absint( $_POST['job_id'] ) : 0;
+	$job_id       = zcam_photo_job( isset( $_POST['job_id'] ) ? absint( $_POST['job_id'] ) : 0, $captured_at );
 	$reel_id      = isset( $_POST['reel_id'] ) ? preg_replace( '/[^A-Za-z0-9\-]/', '', sanitize_text_field( wp_unslash( $_POST['reel_id'] ) ) ) : '';
 	$seq          = isset( $_POST['seq'] ) ? absint( $_POST['seq'] ) : 0;
 	$duration_ms  = isset( $_POST['duration_ms'] ) ? absint( $_POST['duration_ms'] ) : 0;
@@ -814,6 +838,7 @@ function zcam_ajax_video_finalize() {
 
 	wp_send_json_success( [
 		'media_id'      => (int) $media['id'],
+		'job_says'      => zcam_photo_job_words( $job_id ),
 		'file_url'      => $file_url,
 		'thumbnail_url' => $thumb_url,
 		'title'         => $media['title'],

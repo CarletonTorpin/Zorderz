@@ -11,7 +11,7 @@
  * not for order.
  */
 if ( ! defined( 'ZDZ_THEME_VER_FLOOR' ) ) {
-	define( 'ZDZ_THEME_VER_FLOOR', '2.5.1' );
+	define( 'ZDZ_THEME_VER_FLOOR', '2.6.0' );
 }
 /**
  * The REST namespace, in exactly one place.
@@ -336,6 +336,8 @@ require_once get_template_directory() . '/inc/class-zdz-home-start.php';       /
 ZDZ_Home_Start::init();
 require_once get_template_directory() . '/inc/class-zdz-setup.php';            // ZDZ_Setup: what a business says about itself, on the front and as it goes
 ZDZ_Setup::init();
+require_once get_template_directory() . '/inc/class-zdz-setup-file.php';       // ZDZ_Setup_File: the same as one file, to take along and to bring in
+ZDZ_Setup_File::init();
 require_once get_template_directory() . '/inc/class-zdz-turned-off.php';       // Zorderz → Turned off as it ships: every feature that waits for a switch or a value, and whether it is on here
 ZDZ_Turned_Off::init();
 require_once get_template_directory() . '/inc/class-zdz-media-location.php';   // ZDZ_Media_Location — media-set location classifier (answers with one word, never a coordinate).
@@ -505,6 +507,7 @@ add_action( 'wp_enqueue_scripts', function() {
 	// "Fill it all in", and the one thing that is asked when it is needed: for whoever may set the business up. Before the apps, which ask it.
 	if ( ZDZ_Setup::may( (int) get_current_user_id() ) ) {
 		wp_enqueue_script( 'zdz-setup-js', get_template_directory_uri() . '/assets/js/zdz-setup.js', [ 'zdz-kit-js' ], $asset_ver( '/assets/js/zdz-setup.js' ), true );
+		wp_enqueue_script( 'zdz-mine-js', get_template_directory_uri() . '/assets/js/zdz-mine.js', [ 'zdz-setup-js', 'zdz-home-js' ], $asset_ver( '/assets/js/zdz-mine.js' ), true );   // what the business has built up, and the file to take along
 	}
 	// Settings → Password, where a password is a second way in.
 	if ( ZDZ_Password_Signin::may( (int) get_current_user_id() ) ) {
@@ -650,6 +653,7 @@ add_action( 'wp_enqueue_scripts', function() {
 		// The apps this business keeps on home (null: every app), the day at the top, and the question a new site asks.
 		'home'           => ZDZ_Home_Start::for_js( (int) $user_id ),
 		'setup'          => ZDZ_Setup::for_js( (int) $user_id ),   // null for whoever may not
+		'mine'           => ZDZ_Setup_File::for_js( (int) $user_id ),   // the same for one person: so far, and the file
 		'password'       => ZDZ_Password_Signin::for_js( (int) $user_id ),   // Settings → Password; null where a password opens nothing here
 		// ── end home screen ──
 		'themeVersion'   => $version,

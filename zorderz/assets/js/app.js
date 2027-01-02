@@ -431,6 +431,14 @@ function switchView(viewId) {
   zdzTrack('view_switch', viewId);
 }
 
+/** Somebody just said what they are called, and what their business is: home and Settings say it from now on, without loading the page again. */
+window.zdzCallMe = function (name, business) {
+  if (business && zdzData.home) zdzData.home.business = business;
+  if (name) state.user.firstName = name;
+  renderGreeting();
+  renderSettings();
+};
+
 // ---- GREETING (morning, afternoon, evening) ----
 function renderGreeting() {
   const el = document.getElementById('greeting-row');
@@ -441,7 +449,7 @@ function renderGreeting() {
   else if (hour >= 12 && hour < 17) greeting = 'Good afternoon';
   else                               greeting = 'Good evening';
   el.innerHTML = `<div class="greeting-row-inner">
-    <h2>${greeting}${state.user.firstName ? ', ' + state.user.firstName : ''}</h2>
+    <h2>${greeting}${state.user.firstName ? ', ' + escapeHtml(state.user.firstName) : ''}</h2>
     <button class="zdz-refresh-btn" id="zdz-refresh-btn" aria-label="Refresh" title="Refresh">
       <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"><polyline points="23 4 23 10 17 10"/><polyline points="1 20 1 14 7 14"/><path d="M3.51 9a9 9 0 0 1 14.85-3.36L23 10M1 14l4.64 4.36A9 9 0 0 0 20.49 15"/></svg>
     </button>
@@ -2124,16 +2132,35 @@ function saveWidgetOrder() {
 }
 
 // ---- SETTINGS ----
+// One person who runs everything: their own name and the business's stand at the top, no role is named, and the services
+// that could be connected one day are folded away at the end.
+function zdzAlone() { return !!(window.zdzData && zdzData.home && zdzData.home.alone); }
+function zdzFoldServices() {
+  var cards = ['zdz-field-prefs-card', 'zdz-app-auth-card'].map(function (id) { return document.getElementById(id); }).filter(Boolean);
+  var box = document.getElementById('zdz-settings-more'), sinfo = document.getElementById('settings-info');
+  if (!zdzAlone() || !sinfo || !cards.length) return;
+  if (!box) {
+    box = document.createElement('details');
+    box.id = 'zdz-settings-more';
+    box.className = 'settings-section';
+    var s = document.createElement('summary');
+    s.textContent = zdzData.home.text.services;
+    box.appendChild(s);
+    sinfo.after(box);
+  }
+  cards.forEach(function (c) { box.appendChild(c); });
+}
 function renderSettings() {
   const area = document.getElementById('profile-card-area');
+  const mine = zdzAlone() ? { name: state.user.firstName || zdzData.home.business || zdzData.home.text.you, label: state.user.firstName ? zdzData.home.business : '' } : null;
   if (area) {
     area.innerHTML = `
       <div class="profile-card">
         <div class="profile-avatar${window.ZDZ && ZDZ.ui && ZDZ.ui.person && ZDZ.ui.person(zdzData.userId) ? ' has-badge' : ''}">${
-          window.ZDZ && ZDZ.ui && ZDZ.ui.person && ZDZ.ui.person(zdzData.userId) ? ZDZ.ui.personChip(zdzData.userId, { size: 'lg' }) : state.user.ini}</div>
+          window.ZDZ && ZDZ.ui && ZDZ.ui.person && ZDZ.ui.person(zdzData.userId) ? ZDZ.ui.personChip(zdzData.userId, { size: 'lg' }) : (mine ? escapeHtml(mine.name.charAt(0).toUpperCase()) : state.user.ini)}</div>
         <div class="profile-info">
-          <h3>${state.user.name}</h3>
-          <p>${state.user.label}</p>
+          <h3>${mine ? escapeHtml(mine.name) : state.user.name}</h3>
+          <p>${mine ? escapeHtml(mine.label || '') : state.user.label}</p>
         </div>
       </div>
     `;
@@ -2183,15 +2210,15 @@ function renderSettings() {
         <div class="sr-left"><i data-lucide="cpu"></i><span class="sr-label">Version</span></div>
         <div class="sr-right">${zdzData.themeVersion || '–'}</div>
       </div>
-      <div class="settings-row">
+      ${mine ? '' : `<div class="settings-row">
         <div class="sr-left"><i data-lucide="shield"></i><span class="sr-label">Role</span></div>
         <div class="sr-right">${state.user.label}</div>
       </div>
       <div class="settings-row">
         <div class="sr-left"><i data-lucide="layout-grid"></i><span class="sr-label">Apps Available</span></div>
         <div class="sr-right">${getVisibleApps().length}</div>
-      </div>
-      ${window.ZDZHome && window.ZDZSetup && ZDZSetup.may() ? `<div class="settings-row mt-4">
+      </div>`}
+      ${!(mine && window.ZDZMine) && window.ZDZHome && window.ZDZSetup && ZDZSetup.may() ? `<div class="settings-row mt-4">
         <button class="btn btn-outline w-full" onclick="ZDZHome.setup()">
           <i data-lucide="store"></i> ${escapeHtml(ZDZSetup.text.settings)}
         </button>
@@ -2229,6 +2256,7 @@ function renderSettings() {
 
   // App Authorizations: the accounts this site connects to
   renderAppAuthorizations();
+  zdzFoldServices();
 }
 
 // ---- KIOSK / DEMO MODE ------------------------------------------------
@@ -4406,6 +4434,33 @@ function initCommandPalette() {
     return null;
   }
 
+  // ── What the apps themselves find by a name: a business's customers (window.ZDZFind, each q => a promise of rows
+  // { name, more, icon, run }). They stand first; Enter opens the first one. An answer to older words is not drawn.
+  var foundTurn = 0;
+  function foundHere(q) {
+    var mine = ++foundTurn, ask = window.ZDZFind || [];
+    if (!ask.length || q.length < 2 || q.length > 60) { return; }
+    setTimeout(function () {
+      if (mine !== foundTurn) { return; }
+      ask.forEach(function (f) {
+        Promise.resolve().then(function () { return f(q); }).then(function (rows) {
+          if (mine !== foundTurn || !rows || !rows.length) { return; }
+          rows.slice().reverse().forEach(function (r) {
+            var b = document.createElement('button'), ic = document.createElement('div'), i = document.createElement('i'), words = document.createElement('div'), n = document.createElement('div'), m = document.createElement('div');
+            b.type = 'button'; b.className = 'cmd-item'; ic.className = 'ci-icon'; words.className = 'ci-text'; n.className = 'ci-name'; m.className = 'ci-desc';
+            ic.style.background = 'var(--sys-brand)'; ic.style.color = 'var(--sys-text-brand)';
+            i.setAttribute('data-lucide', r.icon || 'search');
+            n.textContent = r.name; m.textContent = r.more || '';
+            ic.appendChild(i); words.appendChild(n); words.appendChild(m); b.appendChild(ic); b.appendChild(words);
+            b.addEventListener('click', function () { closeCmdPalette(); r.run(); });
+            results.insertBefore(b, results.firstChild);
+          });
+          refreshIcons();
+        }, function () { /* the apps are listed all the same */ });
+      });
+    }, 180);
+  }
+
   function renderCmdResults(q) {
     // Dictation's slips are put back once, here, so every step of the router and the app-name list read the words meant
     // ("open massages" -> "open messages"). `said` keeps the person's own words for the chat, the quick answer and
@@ -4456,7 +4511,8 @@ function initCommandPalette() {
 
     // ── "Ask the assistant" is the first choice when the Analytics app is there, unless an app's name is being typed ──
     // It has no tile of its own (springboard:false), so ask the REGISTERED apps (zdzData.apps), not getVisibleApps().
-    var hasAssistant = (zdzData.apps || []).some(function(a) {
+    // For one person without an Ai it leads to "add its key", so it is not offered there.
+    var hasAssistant = !(zdzData.home && zdzData.home.asks === false) && (zdzData.apps || []).some(function(a) {
       return a && (a.id === 'sales-analytics' || a.id === 'zdz-sales-analytics');
     });
     // The router first. A 'shell' action (e.g. open Camera with a label) is its OWN row and runs at once; a 'route'
@@ -4525,6 +4581,7 @@ function initCommandPalette() {
 
     results.innerHTML = html;
     refreshIcons();
+    foundHere(said.trim());
     // look ahead for a quick answer once typing pauses (or show the one already fetched).
     if (typeof zdzQaUpdate === 'function') { zdzQaUpdate(said); }   // keyed on the field's own words
   }
@@ -5301,11 +5358,12 @@ window.zdzMapsUrl       = zdzMapsUrl;       // Shared map-URL helper, reused by 
 
 // ---- INIT ----
 
-/* Boot recovery timer — if zdz-ready hasn't fired after 5 seconds,
- * the skeleton hides and a retry option appears. This catches JS errors,
- * script load failures, and edge cases where the SPA never renders. */
+/* Boot recovery timer: every file is there, and five seconds later the app still has not started. Then the skeleton hides
+ * and a retry option appears. While files are still on their way nothing went wrong: a slow line takes its time, and the
+ * page itself says so (header.php). */
 (function () {
-  var recoveryTimer = setTimeout(function () {
+  var recoveryTimer = 0, recovery = null;
+  function rescue() {
     if (document.body.classList.contains('zdz-ready')) return;
     // Remove skeleton
     var skel = document.querySelector('.zdz-skeleton');
@@ -5315,15 +5373,18 @@ window.zdzMapsUrl       = zdzMapsUrl;       // Shared map-URL helper, reused by 
     // Inject recovery UI
     var main = document.getElementById('sv-dash');
     if (main) {
-      var recovery = document.createElement('div');
+      recovery = document.createElement('div');
+      recovery.className = 'zdz-boot-error';
       recovery.style.cssText = 'padding:40px 20px;text-align:center;';
       recovery.innerHTML = '<p style="margin-bottom:16px;color:var(--sys-text-sec,#64748B);">Something went wrong loading the app.</p>'
         + '<button onclick="location.reload()" style="padding:12px 24px;border-radius:8px;background:var(--sys-brand,#5150D6);color:var(--sys-text-brand,#fff);font-weight:600;font-size:17px;cursor:pointer;border:none;">Tap to Retry</button>';
       main.prepend(recovery);
     }
-  }, 5000);
-  // Clear the timer once boot succeeds
-  window.__zdzClearRecovery = function () { clearTimeout(recoveryTimer); };
+  }
+  function wait() { recoveryTimer = setTimeout(rescue, 5000); }
+  if (document.readyState === 'loading') { document.addEventListener('DOMContentLoaded', wait); } else { wait(); }
+  // Clear the timer once boot succeeds, and what it said, where the app got there after all
+  window.__zdzClearRecovery = function () { clearTimeout(recoveryTimer); if (recovery) { recovery.remove(); recovery = null; } };
 })();
 
 document.addEventListener('DOMContentLoaded', () => {

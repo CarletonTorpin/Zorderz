@@ -21,6 +21,12 @@ if ( ! defined( 'ABSPATH' ) ) {
 
 class ZEST_App implements \Zorderz\Widget_App_Interface {
 
+	/** An example for somebody whose name stands above the box already: only the work and what it costs. */
+	public static function like_for(): string {
+		/* translators: 1 and 2: amounts of money. The example is read as it stands here: keep its comma. */
+		return sprintf( __( 'Like this: new latch %1$s, adjust the gate %2$s', 'zorderz' ), ZDZ_Business_Profile::money( 45, 0 ), ZDZ_Business_Profile::money( 80, 0 ) );
+	}
+
 	public function get_config(): array {
 		return array(
 			'id'          => ZEST_APP_ID,
@@ -76,6 +82,10 @@ class ZEST_App implements \Zorderz\Widget_App_Interface {
 		wp_enqueue_script( 'zest-change', ZEST_URL . 'assets/js/change.js', array( 'zest-dashboard', 'zest-reading' ), zest_asset_ver( 'assets/js/change.js' ), true );
 		wp_enqueue_script( 'zest-many', ZEST_URL . 'assets/js/many.js', array( 'zest-dashboard', 'zest-reading' ), zest_asset_ver( 'assets/js/many.js' ), true );
 		wp_enqueue_script( 'zest-easy', ZEST_URL . 'assets/js/easy.js', array( 'zest-widget', 'zest-doc-changes' ), zest_asset_ver( 'assets/js/easy.js' ), true );   // the quick side of it, for whoever works alone
+		if ( ZEST_Customers::on( (int) $user_id ) ) {
+			wp_enqueue_script( 'zest-customers', ZEST_URL . 'assets/js/customers.js', array( 'zest-easy' ), zest_asset_ver( 'assets/js/customers.js' ), true );
+			wp_localize_script( 'zest-customers', 'zestCustomers', array( 'text' => ZEST_Customers::words() ) );
+		}
 		wp_enqueue_script( 'zest-new', ZEST_URL . 'assets/js/new.js', array( 'zest-change', 'zest-many', 'zest-easy' ), zest_asset_ver( 'assets/js/new.js' ), true );
 		// Follow-ups on the lists: on the platform's kit of parts when the theme has it.
 		$fu_deps = array( 'zest-widget' );
@@ -102,6 +112,10 @@ class ZEST_App implements \Zorderz\Widget_App_Interface {
 		// Without a CRM the tab has nothing for somebody who turned Leads off (User Management, Permissions).
 		if ( ! $leads['queue'] && ! ZEST_Nutshell::is_configured() && in_array( 'leads', (array) get_user_meta( $user_id, 'zdz_denied_apps', true ), true ) ) {
 			$leads['mine'] = false;
+		}
+		$solo = ZEST_Sheet::alone();
+		if ( $solo && ! $leads['queue'] && ! ZEST_Nutshell::is_configured() ) {
+			$leads['mine'] = false;   // nobody else is here to assign a lead
 		}
 		if ( $leads['mine'] || $leads['queue'] ) {
 			wp_enqueue_style( 'zest-leads', ZEST_URL . 'assets/css/leads-tab.css', array( 'zest-widget' ), zest_asset_ver( 'assets/css/leads-tab.css' ) );
@@ -130,7 +144,8 @@ class ZEST_App implements \Zorderz\Widget_App_Interface {
 			'pdfTool'     => ZEST_Sale_Paper::tool(),   // loaded when somebody fills in the paper sale form
 		) + ( ZEST_Chat_Lines::rounds() ? array( 'rounds' => true ) : array() )   // prices are rounded: the server says each as it will be made
 			+ ( ZEST_Screen_Lines::house_prices() ? array( 'house' => true ) : array() )   // the business puts a priced line on each estimate: the server says which
-			+ ( ZEST_Own_Lines::words() ? array( 'always' => ZEST_Own_Lines::words() ) : array() ) );   // and those without a price
+			+ ( ZEST_Own_Lines::words() ? array( 'always' => ZEST_Own_Lines::words() ) : array() )   // and those without a price
+			+ ( ZEST_Sheet::alone() && ! ZEST_Background::reads() ? array( 'likeFor' => self::like_for() ) : array() ) );   // the example in the box where the customer is known
 
 		$reads = ZEST_Background::reads();
 		// Without an Ai nothing can be read from a photo, and a price has to stand with each thing: the box shows how by an example.
@@ -147,16 +162,22 @@ class ZEST_App implements \Zorderz\Widget_App_Interface {
 		<div class="zest-w" id="zest-widget" data-admin="<?php echo $is_admin_tier ? '1' : '0'; ?>">
 			<div class="zest-w-tabs" role="tablist">
 				<button class="zest-w-tab is-active" data-tab="open" role="tab"><?php esc_html_e( 'Open', 'zorderz' ); ?></button>
-				<button class="zest-w-tab" data-tab="new" role="tab"><?php esc_html_e( 'New estimate', 'zorderz' ); ?></button>
+				<?php // One person has four of them, in one look on a phone: what "Documents" and "Tools" lead to is reached from the lists. ?>
+				<button class="zest-w-tab" data-tab="new" role="tab"><?php echo esc_html( $solo ? __( 'New', 'zorderz' ) : __( 'New estimate', 'zorderz' ) ); ?></button>
+				<?php if ( $solo && $book['invoices'] ) : ?>
+				<button class="zest-w-tab" data-tab="invoices" role="tab"><?php esc_html_e( 'Invoices', 'zorderz' ); ?></button>
+				<?php endif; ?>
 				<?php if ( $leads['mine'] || $leads['queue'] ) : ?>
 				<button class="zest-w-tab" data-tab="leads" role="tab"><?php esc_html_e( 'Leads', 'zorderz' ); ?></button>
 				<?php endif; ?>
 				<button class="zest-w-tab" data-tab="history" role="tab"><?php esc_html_e( 'History', 'zorderz' ); ?></button>
-				<?php if ( $book['invoices'] ) : ?>
+				<?php if ( $book['invoices'] && ! $solo ) : ?>
 				<button class="zest-w-tab" data-tab="invoices" role="tab"><?php esc_html_e( 'Invoices', 'zorderz' ); ?></button>
 				<?php endif; ?>
+				<?php if ( ! $solo ) : ?>
 				<button class="zest-w-tab" data-tab="docs" role="tab"><?php esc_html_e( 'Documents', 'zorderz' ); ?></button>
-				<?php if ( $is_admin_tier && $book['tools'] ) : ?>
+				<?php endif; ?>
+				<?php if ( $is_admin_tier && $book['tools'] && ! $solo ) : ?>
 				<button class="zest-w-tab" data-tab="tools" role="tab"><?php esc_html_e( 'Tools', 'zorderz' ); ?></button>
 				<?php endif; ?>
 			</div>

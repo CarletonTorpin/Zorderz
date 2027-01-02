@@ -212,27 +212,8 @@ final class JustMeTest extends ZDZ_Database_Case {
 
 	/* ------------------------------------------------------------ the apps' own requests */
 
-	/** Ask as this person: [ success, data, status ]. */
 	private function ask( int $uid, string $action, string $nonce, array $post ): array {
-		wp_set_current_user( $uid );
-		$_POST    = wp_slash( array_map( 'strval', $post ) ) + array( 'nonce' => wp_create_nonce( $nonce ) );
-		$_REQUEST = $_POST;
-		$end      = static function () { return static function () { throw new WPDieException( 'sent' ); }; };
-		add_filter( 'wp_doing_ajax', '__return_true' );
-		add_filter( 'wp_die_ajax_handler', $end, 99 );
-		ob_start();
-		try {
-			do_action( 'wp_ajax_' . $action );
-			$this->fail( "$action did not answer" );
-		} catch ( WPDieException $e ) {
-			$said = json_decode( (string) ob_get_clean(), true );
-		} finally {
-			remove_filter( 'wp_die_ajax_handler', $end, 99 );
-			remove_filter( 'wp_doing_ajax', '__return_true' );
-			$_POST    = array();
-			$_REQUEST = array();
-		}
-		return array( (bool) ( $said['success'] ?? false ), $said['data'] ?? null );
+		return $this->page_asks( $uid, $action, $nonce, $post );
 	}
 
 	private function estimate( int $by, array $more = array() ): int {
@@ -342,8 +323,16 @@ final class JustMeTest extends ZDZ_Database_Case {
 			$this->assertSame( 'riley@example.com', $look[1]['to'] );
 			$this->assertStringStartsWith( '' !== $kept ? 'Hello Riley Example,' : 'Hello,', $look[1]['text'] );
 		}
-		$this->ask( $me, 'zest_sheet_customer', ZEST_NONCE, array( 'id' => $es, 'seen' => ZEST_Sheet_Customer::print_of( (array) ZEST_Access::row( $es ) ), 'name' => 'Casey Example' ) );
-		$this->assertSame( array( 'Casey Example', 'Riley Example' ), array( (string) ZEST_Access::row( $es )['customer_name'], $name( $es ) ), 'an invoice that has a name keeps the one it was made or sent with' );
+		$call = function ( string $n ) use ( $me, $es, $name ): array {
+			$this->ask( $me, 'zest_sheet_customer', ZEST_NONCE, array( 'id' => $es, 'seen' => ZEST_Sheet_Customer::print_of( (array) ZEST_Access::row( $es ) ), 'name' => $n ) );
+			return array( (string) ZEST_Access::row( $es )['customer_name'], $name( $es ) );
+		};
+		$this->assertSame( array( 'Casey Example', 'Casey Example' ), $call( 'Casey Example' ), 'one person, and money still to come: the invoice says what its estimate says' );
+		update_option( 'zjob_solo_operator', 0 );
+		$this->assertSame( array( 'Lee Example', 'Casey Example' ), $call( 'Lee Example' ), 'on a team an invoice that has a name keeps the one it was made or sent with' );
+		update_option( 'zjob_solo_operator', 1 );
+		$this->assertTrue( $this->ask( $me, 'zest_invoice_paid', ZEST_NONCE, array( 'id' => $es, 'amount' => 200, 'method' => 'cash' ) )[0] );
+		$this->assertSame( array( 'Morgan Example', 'Casey Example' ), $call( 'Morgan Example' ), 'and one that is paid stays as it was' );
 	}
 
 	public function test_only_a_job_nobody_handed_over_closes_itself(): void {
@@ -698,6 +687,9 @@ final class JustMeTest extends ZDZ_Database_Case {
 		$this->setup_of( '/prices', array( 'list' => array( array( 'name' => 'TV mount', 'price' => 150 ) ) ) );
 		$id = ZDZ_Setup::prices()[0]['id'];
 		$this->setup_of( '/prices', array( 'list' => array( array( 'name' => 'TV mount', 'price' => 160 ) ) ) );
+		$lines = static function ( string $typed ): array { return array_map( static function ( array $l ): array { return array( $l['description'], (float) $l['unit_price'] ); }, ( new ZEST_Estimate_Engine() )->parse( $typed, array( 'is_new_estimate' => true ) )['estimate']['line_items'] ); };
+		$this->assertSame( array( array( 'Fix door', 200.0 ), array( 'TV mount', 150.0 ) ), $lines( 'fix door 200, TV mount' ) );
+		$this->assertSame( array( array( 'Fix door', 200.0 ), array( 'TV mount', 0.0 ) ), $lines( 'fix door 200, TV mount included' ), 'what is included is not at the price of the list' );
 		$this->assertSame( 150.0, ZDZ_Setup::prices()[0]['price'], 'for once' );
 		$this->assertSame( 1, $this->setup_of( '/prices', array( 'list' => array(), 'usual' => array( array( 'id' => $id, 'price' => 160 ), array( 'id' => 'nothing', 'price' => 9 ), array( 'id' => $id, 'price' => 0 ) ) ) )[1]['kept'] );
 		$this->assertSame( array( array( 'TV mount', 160.0 ) ), array_map( static function ( $p ) { return array( $p['name'], $p['price'] ); }, ZDZ_Setup::prices() ) );

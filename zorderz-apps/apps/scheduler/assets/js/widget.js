@@ -345,6 +345,7 @@
 			var head = el('div', 'zsch-w-cellhd');
 			head.appendChild(el('span', 'zsch-w-cellnum', String(d.getDate())));
 			cell.appendChild(head);
+			if (window.ZSCHDaysOff && window.ZSCHDaysOff.on(ymd(d))) { head.appendChild(el('span', 'zsch-w-celloff', word('off'))); cell.classList.add('is-off'); }
 
 			var dayEvents = sortEvents(eventsOnDay(d));
 			var CAP = 3; // show up to 3 chips, the rest go behind "+N more"
@@ -399,8 +400,8 @@
 		dot.style.background = ev.scope === 'shared' ? colorForOwner(ev.owner_user_id) : 'var(--zsch-personal, #0ea5e9)';
 		pill.appendChild(dot);
 		var t = parseUTC(ev.start_utc);
-		var time = ev.is_all_day ? '' : (pad(t.getHours()) + ':' + pad(t.getMinutes()) + ' ');
-		var who = (ev.scope === 'shared' && ev.owner_name) ? (firstName(ev.owner_name) + ': ') : '';
+		var time = ev.is_all_day ? '' : (window.ZSCHVisits ? window.ZSCHVisits.clock(t.getHours() * 60 + t.getMinutes()) : pad(t.getHours()) + ':' + pad(t.getMinutes())) + ' ';   // as the Week writes it
+		var who = (ev.scope === 'shared' && ev.owner_name && !D.one) ? (firstName(ev.owner_name) + ': ') : '';
 		pill.appendChild(document.createTextNode(time + who + (ev.title || '(untitled)')));
 		pill.title = (ev.owner_name ? ev.owner_name + ' · ' : '') + (ev.is_all_day ? 'All day' : fmtTimeRange(ev)) + ' · ' + (ev.title || '');
 		pill.addEventListener('click', function (e) { e.stopPropagation(); openEditor(ev); });
@@ -441,13 +442,13 @@
 				var top = el('div', 'zsch-w-daytitle', ev.title || '(untitled)');
 				main.appendChild(top);
 				var metaText = (ev.is_all_day ? 'All day' : fmtTimeRange(ev));
-				if (ev.scope === 'shared' && ev.owner_name) { metaText += ' · ' + ev.owner_name; }
+				if (ev.scope === 'shared' && ev.owner_name && !D.one) { metaText += ' · ' + ev.owner_name; }
 				if (ev.location) { metaText += ' · ' + ev.location; }
 				main.appendChild(el('div', 'zsch-w-daymeta', metaText));
 				row.appendChild(main);
 				// Tag: shared vs mine (text, not color-only).
 				var tag = el('span', 'zsch-w-daytag ' + (ev.scope === 'shared' ? 'is-shared' : 'is-personal'), ev.scope === 'shared' ? 'Team' : 'Mine');
-				row.appendChild(tag);
+				if (!D.one) { row.appendChild(tag); }   // one person: everything is theirs
 				row.addEventListener('click', function () { hideModal('#zsch-day-modal'); openEditor(ev); });
 				body.appendChild(row);
 			});
@@ -457,6 +458,7 @@
 		var addBtn = $('#zsch-day-add');
 		if (addBtn) {
 			addBtn.style.display = D.canWrite ? '' : 'none';
+			if (books()) { addBtn.textContent = word('own_add'); }
 			addBtn.onclick = function () { hideModal('#zsch-day-modal'); openEditorNew(d); };
 		}
 		showModal('#zsch-day-modal');
@@ -1355,7 +1357,15 @@
 		return out;
 	}
 
-	function openEditorNew(day, hour) {
+	/** One person: an empty place on the calendar is for a visit (Jobs asks who, where, and when). Something of their own is this form. */
+	function books() { var b = $('#zsch-add'); return !!(b && b.getAttribute('data-book') && window.ZJOBBook); }
+	function bookVisit(day, hour) {
+		var p = function (n) { return ('0' + n).slice(-2); };
+		document.dispatchEvent(new CustomEvent('zjob_book', { detail: { day: day.getFullYear() + '-' + p(day.getMonth() + 1) + '-' + p(day.getDate()), time: typeof hour === 'number' && hour >= 0 && hour <= 23 ? p(hour) + ':00' : '' } }));
+	}
+
+	function openEditorNew(day, hour, own) {
+		if (!own && books()) { bookVisit(day, hour); return; }
 		seated = null;
 		timed = { start: '', end: '' };
 		if (!D.canWrite) return;
@@ -1363,7 +1373,7 @@
 		state.editingId = null;
 		state.editingEvent = null;
 		state.requestId = newRequestId();
-		$('#zsch-modal-title').textContent = 'New appointment';
+		$('#zsch-modal-title').textContent = books() ? word('own_new') : 'New appointment';
 		$('#zsch-delete').hidden = true;
 		$('#zsch-f-title').value = '';
 		// The day-tier's empty hour rows pass the tapped hour.
@@ -1482,11 +1492,12 @@
 
 	function openEditor(ev) {
 		if (ev.busy_only) { return; }
+		if (ev.job_id && typeof window.openApp === 'function') { window.openApp('jobs', { job: ev.job_id }); return; }   // one person: a visit is its job, with who, where, and what to do next
 		timed = { start: '', end: '' };
 		fromJob(null);
 		// Read-only viewers can open to view but not edit.
 		state.editingId = ev.id;
-		$('#zsch-modal-title').textContent = D.canWrite ? 'Edit appointment' : 'Appointment';
+		$('#zsch-modal-title').textContent = D.canWrite ? (books() ? word('own_edit') : 'Edit appointment') : 'Appointment';
 		$('#zsch-delete').hidden = !D.canWrite;
 		$('#zsch-f-title').value = ev.title || '';
 		var s = parseUTC(ev.start_utc), e = parseUTC(ev.end_utc);
@@ -1894,6 +1905,7 @@
 
 	function saveEditor() {
 		var data = collectEditor();
+		if (!data.title && books()) { data.title = word('own_blank'); }   // one person: what it is need not be said
 		if (!data.title) { toast('Give it a title', true); return; }
 		if (!data.start_local || !data.end_local) { toast('Set a start and end', true); return; }
 
@@ -2334,7 +2346,7 @@
 		$all('.zsch-w-pane').forEach(function (p) { p.classList.remove('is-active'); p.hidden = true; });
 		var filters = $('#zsch-filters'), nav = $('.zsch-w-nav');
 		if (filters) { filters.style.display = (v === 'month') ? '' : 'none'; }
-		if (nav) { nav.style.display = (v === 'board') ? 'none' : ''; }   // the week has its own arrows
+		if (nav) { nav.style.display = (v === 'board' || (v === 'availability' && window.ZSCHDaysOff)) ? 'none' : ''; }   // the week has its own arrows, and days off need none
 		var paneEl = $(PANES[v] || PANES.month);
 		if (paneEl) { paneEl.classList.add('is-active'); paneEl.hidden = false; }
 		refreshActiveView();
@@ -2354,6 +2366,9 @@
 		if (state.view === 'month') {
 			renderMonth();                              // empty grid now
 			loadEvents().then(renderMonth);             // repaint with events
+			if (window.ZSCHDaysOff) { window.ZSCHDaysOff.load().then(renderMonth); }
+		} else if (state.view === 'availability' && window.ZSCHDaysOff) {
+			window.ZSCHDaysOff.draw($('#zsch-days-off'));   // one person: which days, and no hours to paint
 		} else if (state.view === 'availability') {
 			renderAvailability();
 			loadAvailabilityMine().then(renderAvailability);
@@ -2392,7 +2407,14 @@
 		});
 
 		var addBtn = $('#zsch-add');
-		if (addBtn) addBtn.addEventListener('click', function () { openEditorNew(clockNow()); });
+		if (addBtn) addBtn.addEventListener('click', function () {
+			var on = document.querySelector('.zsch-bd'), m = state.view === 'board' && on ? /^(\d{4})-(\d\d)-(\d\d)$/.exec(on.getAttribute('data-shows') || '') : null;   // the day they look at
+			openEditorNew(m ? new Date(+m[1], +m[2] - 1, +m[3]) : clockNow());
+		});
+		document.addEventListener('zdz_app_launch', function (e) {   // openApp( 'scheduler', { own: '2027-01-05' } ): something of their own on that day
+			var x = (e && e.detail) || {}, m = x.appId === 'scheduler' ? /^(\d{4})-(\d\d)-(\d\d)$/.exec((x.options || {}).own || '') : null;
+			if (m) { setTimeout(function () { openEditorNew(new Date(+m[1], +m[2] - 1, +m[3]), undefined, true); }, 60); }
+		});
 
 		var syncBtn = $('#zsch-sync');
 		if (syncBtn) syncBtn.addEventListener('click', function () {
@@ -2532,7 +2554,8 @@
 				}
 			}
 		} catch (e) { /* corrupt storage → today */ }
-		state.cursor = owningMonth(casc.weekStart);
+		// The week with today in it: today's month, as the Today button says. (On January 1 the week is mostly December's.)
+		state.cursor = casc.weekStart.getTime() === startOfWeek(now).getTime() && !casc.openDay ? startOfMonth(now) : owningMonth(casc.weekStart);
 	}
 
 	function cascWeeks() {

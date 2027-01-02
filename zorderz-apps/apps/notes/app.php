@@ -5,7 +5,7 @@
  *   and the job it is about, and shows a reminder on the person's Today list on the day it matters. "Just you" is the
  *   default; "Everyone on the job" puts it on the Project for whoever opens it. Reminders can be said in the ask bar in
  *   plain English ("remind me Friday to bring the long ladder to the Rivera job"). Nobody is ever sent a notice.
- * Version:     1.1.0
+ * Version:     1.2.0
  * Author:      Zorderz
  * License:     GPL-2.0-or-later
  * License URI: https://www.gnu.org/licenses/gpl-2.0.html
@@ -40,7 +40,7 @@ if ( ! defined( 'ABSPATH' ) ) {
 }
 require_once dirname( __DIR__, 2 ) . '/class-loader.php';
 
-define( 'ZNOTE_VERSION', '1.1.0' );
+define( 'ZNOTE_VERSION', '1.2.0' );
 define( 'ZNOTE_APP_ID', 'zdz-notes' );
 define( 'ZNOTE_NONCE', 'zdz_notes' );
 define( 'ZNOTE_DIR', plugin_dir_path( __FILE__ ) );
@@ -52,6 +52,7 @@ zdz_app_file( ZNOTE_DIR . 'includes/class-znote-mkt.php' );
 zdz_app_file( ZNOTE_DIR . 'includes/class-znote-today.php' );
 zdz_app_file( ZNOTE_DIR . 'includes/class-znote-pack.php' );
 zdz_app_file( ZNOTE_DIR . 'includes/class-znote-remind.php' );
+zdz_app_file( ZNOTE_DIR . 'includes/class-znote-alone.php' );
 zdz_app_file( ZNOTE_DIR . 'includes/class-znote-read.php' );
 zdz_app_file( ZNOTE_DIR . 'includes/class-znote-privacy-view.php' );
 zdz_app_file( ZNOTE_DIR . 'includes/class-znote-ajax.php' );
@@ -84,6 +85,7 @@ add_action(
 	function () {
 		ZNOTE_DB::maybe_install();   // an app replaced by upload is not re-activated
 		ZNOTE_Ajax::init();
+		ZNOTE_Alone::init();
 		ZNOTE_Read::init();
 		ZNOTE_Settings::init();
 	},
@@ -175,6 +177,7 @@ function znote_enqueue() {
 			'tell'   => ZNOTE_Notes::can_tell( get_current_user_id() ) ? 'on' : 'off', // can the people on a job be told of a note?
 			'jobs'   => ZNOTE_Notes::jobs_answer() ? 'on' : 'off',                  // does an app answer for jobs?
 			'place'  => ! $pv && ZNOTE_Notes::places_used() ? 'on' : 'off',         // is where a note is written of any use here?
+			'alone'  => ZNOTE_Alone::on() ? 'on' : 'off',                           // nobody else is here: nothing to say about who sees a note
 			'remind' => ZNOTE_Remind::for_js(),
 			'i18n'   => ZNOTE_App::words(),
 		)

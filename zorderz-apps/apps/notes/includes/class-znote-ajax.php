@@ -98,6 +98,7 @@ class ZNOTE_Ajax {
 		if ( empty( $res['ok'] ) ) {
 			wp_send_json_error( (string) $res['error'], 400 );
 		}
+		ZNOTE_Alone::written( $uid, (int) $res['id'], self::text( 'body' ) );
 		self::send_note( (int) $res['id'], $uid, array( 'ask' => $res['ask'], 'said' => $res['said'] ) );
 	}
 
@@ -173,7 +174,11 @@ class ZNOTE_Ajax {
 	public static function edit(): void {
 		$uid = self::gate();
 		$id  = self::num( 'id' );
-		self::answer( ZNOTE_Notes::edit( $uid, $id, self::text( 'body' ) ), $id, $uid );
+		$res = ZNOTE_Notes::edit( $uid, $id, self::text( 'body' ) );
+		if ( ! empty( $res['ok'] ) ) {
+			ZNOTE_Alone::written( $uid, $id, self::text( 'body' ) );
+		}
+		self::answer( $res, $id, $uid );
 	}
 
 	public static function remove(): void {

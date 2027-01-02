@@ -183,6 +183,7 @@
 		if (!d) { return null; }
 		var diff = d.getTime() - Date.now();
 		if (diff < 0) { return { cls: 'over', label: 'Overdue' }; }
+		if (solo()) { return null; }   // one person's card stands under its day
 		if (diff < 24 * 3600 * 1000) { return { cls: 'soon', label: 'Due soon' }; }
 		return null;
 	}
@@ -343,22 +344,23 @@
 		if (chips) { chips.hidden = !!one; }
 		if (box) {
 			var p = (data && data.project) || null;
-			var name = p ? [p.code, p.name].filter(Boolean).join(' \u00b7 ') : '';
+			var name = p ? (solo() && p.name ? [p.name] : [p.code, p.name]).filter(Boolean).join(' \u00b7 ') : '';
 			box.hidden = !one;
 			box.querySelector('.zjob-focus-txt').textContent = word('showing', 'Showing the jobs of %s', name || word('aProject', 'one project'));
 		}
 		if (whose) {
-			whose.textContent = (!one && data && data.scope) || '';
+			whose.textContent = (!one && !solo() && data && data.scope) || '';
 			whose.hidden = !whose.textContent;
 		}
 	}
 
 	document.addEventListener('zdz_app_launch', function (e) {
-		var d = (e && e.detail) || {}, o = d.options || {}, id = String(o.project_id || ''), list = o.bucket === 'present' || !!id;
+		var d = (e && e.detail) || {}, o = d.options || {}, id = String(o.project_id || ''), list = o.bucket === 'present' || !!o.job || !!id;
 		if (d.appId !== 'jobs' || !list) { return; }
 		var root = document.getElementById('zjob-widget');
 		if (root && !hasChip(root, 'present')) { return; } // My next alone (Privacy View): no list of jobs here
-		todo = o.set_time || o.finish ? { time: String(o.set_time || ''), finish: parseInt(o.finish, 10) || 0 } : null;
+		looked = [];
+		todo = o.set_time || o.finish || o.job ? { time: String(o.set_time || ''), finish: parseInt(o.finish, 10) || 0, job: parseInt(o.job, 10) || 0 } : null;
 		if (!root || !root.dataset.tsjInited) { wanted = id; listed = true; initWidget(); return; } // shown as the widget starts
 		if (!id) { pickChip(root, 'present'); }
 		focusProject(root, id);
@@ -370,6 +372,11 @@
 		var t = todo;
 		todo = null;
 		if (!t) { return; }
+		if (t.time && books()) {
+			var none = root.querySelector('.zjob-sched-edit.is-set-time');
+			window.ZJOBBook.when(t.time === 'first' ? parseInt(none ? none.getAttribute('data-id') : 0, 10) || 0 : parseInt(t.time, 10) || 0);
+			return;
+		}
 		var form = t.time ? root.querySelector(t.time === 'first' ? '.zjob-sched-form[data-cur=""]:not(.zjob-ask-form)' : '.zjob-sched-form[data-id="' + (parseInt(t.time, 10) || 0) + '"]') : null;
 		if (form) {
 			schedEdit(root, form.getAttribute('data-id'), true);
@@ -377,7 +384,18 @@
 			if (card && card.scrollIntoView) { card.scrollIntoView({ block: 'nearest' }); }
 		} else if (t.finish && root.querySelector('[data-act="complete"][data-id="' + t.finish + '"]')) {
 			openComplete(root, t.finish);
-		}
+		} else if (t.job) { show(root, t.job); }
+	}
+
+	/* The card of one job, in front. It may stand under "Later" or "Done": each of them is asked for once. On none: today's list. */
+	var looked = [];
+	function show(root, id) {
+		var card = root.querySelector('.zjob-item[data-id="' + id + '"]'), here = currentFilter(root), next;
+		if (card) { looked = []; if (card.scrollIntoView) { card.scrollIntoView({ block: 'start' }); } return; }
+		looked.push(here);
+		next = focused(root) ? '' : ['present', 'future', 'past'].filter(function (b) { return looked.indexOf(b) < 0 && hasChip(root, b); })[0];
+		if (next) { todo = { time: '', finish: 0, job: id }; } else { looked = []; next = focused(root) || here === 'present' ? '' : 'present'; }
+		if (next) { pickChip(root, next); loadList(root, next); }
 	}
 
 	/* ---- list ------------------------------------------------------------ */
@@ -468,7 +486,7 @@
 		var listEl = root.querySelector('#zjob-list');
 		if (!listEl) { return; }
 		if (!rows.length) {
-			listEl.innerHTML = '<div class="zjob-empty">' + (focused(root) ? esc(word('noneHere', 'No jobs of this project that you can open.')) : 'Nothing here; you&rsquo;re all caught up') + '</div>';
+			listEl.innerHTML = '<div class="zjob-empty">' + (focused(root) ? esc(word('noneHere', 'No jobs of this project that you can open.')) : (solo() ? esc(word('none_' + currentFilter(root), 'Nothing here.')) : 'Nothing here; you&rsquo;re all caught up')) + '</div>';
 			return;
 		}
 		var isLead = root.getAttribute('data-is-lead') === '1';
@@ -509,8 +527,8 @@
 
 	/* The worker completes THEIR part through the photo-gated capture flow
 	   (not a plain status flip). Shown only on their own active job. */
-	function completeBtn(id) {
-		return '<button class="zjob-mini zjob-mini-primary" data-act="complete" data-id="' + parseInt(id, 10) + '">' +
+	function completeBtn(id, later) {
+		return '<button class="zjob-mini' + (later ? '' : ' zjob-mini-primary') + '" data-act="complete" data-id="' + parseInt(id, 10) + '">' +
 			'<i data-lucide="camera"></i><span>' + (solo() ? 'Finish the job' : 'Mark my part complete') + '</span></button>';
 	}
 
@@ -693,6 +711,10 @@
 			'</div>';
 	}
 
+	/* Whoever works alone sets a time as they book a visit: in the same sheet, with the same questions (book.js). */
+	function books() { return solo() && !!(window.ZJOBBook && window.ZJOBBook.when); }
+	function over(r) { return r.status === 'done' || r.status === 'cancelled'; }   // there is nothing left to move
+
 	/* The schedule block: a "when" chip once scheduled, and whose the time is: Edit for whoever may set it, "Ask for another
 	   time" for whoever does the job when somebody else did. The server says which (can_schedule, asks). */
 	function schedHtml(r, canSchedule) {
@@ -705,17 +727,17 @@
 					'<i data-lucide="calendar-clock"></i>' +
 					'<span class="zjob-sched-when">' + esc(when) + '</span>' +
 					(flag ? '<span class="zjob-sched-flag is-' + flag.cls + '">' + esc(flag.label) + '</span>' : '') +
-					(canSchedule ? '<button class="zjob-sched-edit" data-act="sched-edit" data-id="' + parseInt(r.id, 10) + '"><i data-lucide="pencil"></i>Edit</button>' : '') +
+					(canSchedule && !(books() && over(r)) ? '<button class="zjob-sched-edit" data-act="sched-edit" data-id="' + parseInt(r.id, 10) + '">' + (books() ? esc(word('changeTime', 'Change')) : '<i data-lucide="pencil"></i>Edit') + '</button>' : '') +
 				'</div>';
 			var theirs = !canSchedule && r.asks && !r.ask ? '<div class="zjob-sched-by"><span>' + esc(r.time_set || '') + '</span>' +
 				'<button class="zjob-sched-edit is-set-time" data-act="sched-edit" data-id="' + parseInt(r.id, 10) + '"><i data-lucide="calendar-clock"></i>' + esc(word('askTitle', 'Ask for another time')) + '</button></div>' : '';
-			return head + theirs + askHtml(r) + (canSchedule ? schedForm(r.id, cur, true, !r.time_of_project) : '') + (theirs ? askForm(r.id, cur) : '');
+			return head + theirs + askHtml(r) + (canSchedule && !books() ? schedForm(r.id, cur, true, !r.time_of_project) : '') + (theirs ? askForm(r.id, cur) : '');
 		}
-		if (canSchedule) {
+		if (canSchedule && !(books() && over(r))) {
 			return '<div class="zjob-sched">' +
-					'<span class="zjob-sched-none"><i data-lucide="calendar-off"></i>Not scheduled</span>' +
-					'<button class="zjob-sched-edit is-set-time" data-act="sched-edit" data-id="' + parseInt(r.id, 10) + '"><i data-lucide="calendar-plus"></i>Set time</button>' +
-				'</div>' + schedForm(r.id, '', false);
+					'<span class="zjob-sched-none"><i data-lucide="calendar-off"></i>' + (books() ? esc(word('noDay', 'No day yet')) : 'Not scheduled') + '</span>' +
+					'<button class="zjob-sched-edit is-set-time" data-act="sched-edit" data-id="' + parseInt(r.id, 10) + '"><i data-lucide="calendar-plus"></i>' + (books() ? esc(word('pickDay', 'Pick a day')) : 'Set time') + '</button>' +
+				'</div>' + (books() ? '' : schedForm(r.id, '', false));
 		}
 		return '';
 	}
@@ -723,6 +745,12 @@
 	function itemHtml(r, isLead) {
 		var st   = STATUS[r.status] || { label: r.status, cls: '' };
 		var comp = r.component_label || COMPONENT[r.component] || r.component;
+		var saidNotes = String(r.notes || '');
+		if (solo()) {   // one person's job is called after the work, not after its kind
+			var own = saidNotes.split('\n').map(function (x) { return x.trim(); }).filter(function (x) { return x && !/^(?:Size|Note|Email):/.test(x); });
+			if (own.length) { comp = own[0]; if (own.length === 1) { saidNotes = saidNotes.split('\n').filter(function (x) { return x.trim() !== own[0]; }).join('\n'); } }
+			else if (!r.of_estimate) { comp = word('visit', 'Visit'); }
+		}
 		var mine = (r.is_mine === true || r.is_mine === 1 || r.is_mine === '1');
 		var canSchedule = (r.can_schedule === true || r.can_schedule === 1 || r.can_schedule === '1');
 
@@ -787,7 +815,7 @@
 				nut +
 			'</div>';
 
-		var notes = r.notes ? '<div class="zjob-item-notes">' + esc(r.notes) + '</div>' : '';
+		var notes = saidNotes.trim() ? '<div class="zjob-item-notes">' + esc(saidNotes.trim()) + '</div>' : '';
 
 		// Status actions.
 		var canComplete = (r.can_complete === true || r.can_complete === 1 || r.can_complete === '1');
@@ -795,7 +823,7 @@
 		var actions = [];
 		// Worker inbox: the worker's own OPEN job starts via "On my way" (no separate Start);
 		// a manager viewing someone else's open job keeps the plain Start.
-		if (r.status === 'open' && (!mine || solo())) { actions.push(statusBtn(r.id, 'in_progress', 'Start', 'play', '', r.status)); }
+		if (r.status === 'open' && (!mine || solo())) { actions.push(statusBtn(r.id, 'in_progress', 'Start', 'play', solo() && mine ? 'primary' : '', r.status)); }
 		if (mine && active && !solo()) {
 			if (r.eta_status !== 'on_my_way') { actions.push(etaBtn(r.id, 'on_my_way')); }
 			if (r.eta_status !== 'running_late') { actions.push(etaBtn(r.id, 'running_late')); }
@@ -804,7 +832,8 @@
 		// originator viewing someone else's active job keeps the interim "Mark done" close
 		// (the server still enforces who may set each status).
 		if (active && canComplete && mine) {
-			actions.push(completeBtn(r.id));
+			actions.push(completeBtn(r.id, solo() && r.status === 'open'));   // one person presses Start first
+			if (r.status === 'in_progress' && books()) { actions.push('<button class="zjob-mini" data-act="pause" data-id="' + parseInt(r.id, 10) + '"><i data-lucide="moon"></i><span>' + esc(word('pause', 'Stop for today')) + '</span></button>'); }   // the work takes another day
 		} else if (active) {
 			actions.push(statusBtn(r.id, 'done', 'Mark done', 'check', '', r.status));
 		}
@@ -817,8 +846,11 @@
 		if (parseInt(r.to_bill, 10) > 0) {   // the work is done and nobody was asked for the money yet
 			actions.push('<button class="zjob-mini zjob-mini-primary" data-act="bill" data-id="' + parseInt(r.id, 10) + '" data-est="' + parseInt(r.to_bill, 10) + '"><i data-lucide="file-text"></i><span>' + esc(word('bill', 'Make the invoice')) + '</span></button>');
 		}
+		if (solo() && r.status === 'done' && window.ZJOBBook && !r.of_estimate) {   // a visit that led nowhere yet
+			actions.push('<button class="zjob-mini zjob-mini-primary" data-act="next" data-id="' + parseInt(r.id, 10) + '"><i data-lucide="arrow-right"></i><span>' + esc(word('next', 'What comes next?')) + '</span></button>');
+		}
 		if (r.status === 'done' || r.status === 'cancelled' || r.status === 'pending_close') { actions.push(statusBtn(r.id, 'open', 'Reopen', 'rotate-ccw', '', r.status)); }
-		if (active) { actions.push(statusBtn(r.id, 'cancelled', esc(word('cancelJob', 'Cancel the job')), 'x', 'ghost', r.status)); }
+		if (active) { actions.push(statusBtn(r.id, 'cancelled', esc(books() && !r.of_estimate ? word('cancelVisit', 'Cancel the visit') : word('cancelJob', 'Cancel the job')), 'x', 'ghost', r.status)); }
 		var actionsRow = actions.length ? '<div class="zjob-item-actions">' + actions.join('') + '</div>' : '';
 		var extForm = ( r.status === 'pending_close' && canClose ) ? extendForm(r.id) : '';
 		var attForm = ( r.status === 'pending_close' && !canClose && canSelfAttest ) ? attestForm(r.id) : '';
@@ -832,7 +864,7 @@
 				'<div class="zjob-card-head">' +
 					'<span class="zjob-card-title">' + esc(comp) + '</span>' +
 					mineChip +
-					'<span class="zjob-badge ' + st.cls + '">' + esc(st.label) + '</span>' +
+					(solo() && r.status === 'open' ? '' : '<span class="zjob-badge ' + st.cls + '">' + esc(st.label) + '</span>') +
 				'</div>' +
 				whoLine +
 				schedHtml(r, canSchedule) +
@@ -859,6 +891,9 @@
 		if (act === 'clear-tests')  { return clearTests(root, el); }
 		if (act === 'all-jobs')     { return focusProject(root, ''); }
 		if (act === 'complete')     { return openComplete(root, id); }
+		if (act === 'book')         { document.dispatchEvent(new CustomEvent('zjob_book', { detail: {} })); return; }
+		if (act === 'next')         { if (window.ZJOBBook) { window.ZJOBBook.next(id); } return; }
+		if (act === 'pause')        { if (books()) { window.ZJOBBook.pause(id); } return; }
 		if (act === 'bill')         { if (typeof window.openApp === 'function') { window.openApp('estimate-creator', { estimate_id: parseInt(el.getAttribute('data-est'), 10), 'do': 'bill' }); } return; }
 		if (act === 'eta')          { return doEta(root, el, id); }
 		if (act === 'close')        { return doClose(root, el, id); }
@@ -868,7 +903,7 @@
 		if (act === 'attest')        { return attestToggle(root, id, true); }
 		if (act === 'attest-cancel') { return attestToggle(root, id, false); }
 		if (act === 'attest-save')   { return doAttest(root, el, id); }
-		if (act === 'sched-edit')   { return schedEdit(root, id, true); }
+		if (act === 'sched-edit')   { if (books()) { window.ZJOBBook.when(id); return; } return schedEdit(root, id, true); }
 		if (act === 'sched-cancel') { return schedEdit(root, id, false); }
 		if (act === 'sched-save')   { return schedSave(root, el, id); }
 		if (act === 'sched-clear')  { return schedClear(root, el, id); }
@@ -1001,11 +1036,16 @@
 	function doStatus(root, el, id) {
 		var status = el.getAttribute('data-status');
 		var from = el.getAttribute('data-from') || '';
-		if (status === 'cancelled' && !sure(el, word('cancelSure', 'Press again to cancel the job'))) { return; }
+		if (status === 'cancelled' && !sure(el, books() ? word('cancelSureIt', 'Press again to cancel it') : word('cancelSure', 'Press again to cancel the job'))) { return; }
 		el.disabled = true;
+		if (status === 'cancelled' && books()) {   // off the calendar too, and the customer can be told
+			window.ZJOBBook.off(id).then(function () { loadList(root, currentFilter(root)); }, function (e) { el.disabled = false; flashRow(root, id, (e && e.message) || 'status_failed'); });
+			return;
+		}
 		post('zjob_set_status', { id: id, status: status, expected: from }).then(function (res) {
 			if (res && res.success) {
 				loadList(root, currentFilter(root));
+				if (status === 'in_progress') { document.dispatchEvent(new CustomEvent('zjob_started', { detail: { job: id } })); }
 			} else if (res && res.data && res.data.message === 'moved') {
 				// The job moved on another device: show where it is now, then say so.
 				loadList(root, currentFilter(root));
@@ -1236,6 +1276,7 @@
 				'<div class="zjobc-body">' +
 					'<div class="zjobc-grid" id="zjobc-grid"></div>' +
 					'<button class="zjobc-add" type="button" id="zjobc-add"><i data-lucide="camera"></i><span>Add photo</span></button>' +
+					(books() && began(root, jobId) ? '<button class="zjobc-later" type="button"><span>' + esc(word('pauseAsk', 'Not done yet? Stop for today')) + '</span></button>' : '') +
 					'<input type="file" accept="image/*" capture="environment" class="zjobc-file" id="zjobc-file" hidden />' +
 				'</div>' +
 				'<div class="zjobc-foot">' +
@@ -1250,6 +1291,8 @@
 		ov.addEventListener('click', function (e) { if (e.target === ov) { closeComplete(); } });
 		ov.querySelector('.zjobc-x').addEventListener('click', closeComplete);
 		ov.querySelector('.zjobc-cancel').addEventListener('click', closeComplete);
+		var later = ov.querySelector('.zjobc-later');
+		if (later) { later.addEventListener('click', function () { if (cState && cState.busy) { return; } closeComplete(); window.ZJOBBook.pause(jobId); }); }
 		var fileInput = ov.querySelector('#zjobc-file');
 		ov.querySelector('#zjobc-add').addEventListener('click', function () {
 			if (cState && cState.busy) { return; }
@@ -1264,6 +1307,9 @@
 		refreshGo();
 		drawIcons();
 	}
+
+	/* Is this job being done now? Its card says so. */
+	function began(root, id) { var c = root ? root.querySelector('.zjob-item[data-id="' + parseInt(id, 10) + '"]') : null; return !!c && c.getAttribute('data-status') === 'in_progress'; }
 
 	function closeComplete() {
 		if (cState && cState.ov && cState.ov.parentNode) { cState.ov.parentNode.removeChild(cState.ov); }
@@ -1319,10 +1365,11 @@
 		if (!/^image\//.test(file.type || '')) { cStatus(humanErr('not_image'), 'err'); return; }
 		cState.busy = true;
 		refreshGo();
-		cStatus('Getting your location\u2026', 'busy');
+		var alone = solo();   // nobody asks somebody who works alone where they were, and their phone does not either
+		if (!alone) { cStatus('Getting your location\u2026', 'busy'); }
 		var tile = addBusyTile();
 
-		getFix().then(function (fix) {
+		(alone ? Promise.resolve(null) : getFix()).then(function (fix) {
 			cStatus('Uploading photo\u2026', 'busy');
 			var fd = new FormData();
 			fd.append('action', 'zjob_upload_photo');
@@ -1347,13 +1394,13 @@
 					var d = res.data;
 					cState.photos.push({ media_id: d.media_id, thumb: d.thumb_url, url: d.url, verified: !!d.verified, gps: fix || null });
 					if (fix && (cState.bestGps === null || fix.accuracy < cState.bestGps.accuracy)) { cState.bestGps = fix; }
-					tile.className = 'zjobc-tile is-done ' + (d.verified ? 'is-verified' : 'is-unverified');
+					tile.className = 'zjobc-tile is-done ' + (alone ? '' : (d.verified ? 'is-verified' : 'is-unverified'));
 					tile.innerHTML = '<img src="' + esc(d.thumb_url || d.url || '') + '" alt="Finish photo" />' +
 						'<button class="zjobc-tile-x" type="button" aria-label="Remove photo">&times;</button>' +
-						'<span class="zjobc-tile-badge">' + (d.verified ? 'Verified' : 'Unverified') + '</span>';
+						(alone ? '' : '<span class="zjobc-tile-badge">' + (d.verified ? 'Verified' : 'Unverified') + '</span>');
 					tile.querySelector('.zjobc-tile-x').addEventListener('click', function () { removePhoto(d.media_id, tile); });
 					var n = cState.photos.length;
-					cStatus(n + ' photo' + (n === 1 ? '' : 's') + ' added.' + (fix ? '' : ' Location unavailable - marked unverified.'), fix ? 'ok' : 'warn');
+					cStatus(n + ' photo' + (n === 1 ? '' : 's') + ' added.' + (fix || alone ? '' : ' Location unavailable - marked unverified.'), fix || alone ? 'ok' : 'warn');
 				} else {
 					var code = (res && res.data && res.data.message) || 'upload_failed';
 					if (tile.parentNode) { tile.parentNode.removeChild(tile); }
@@ -1415,6 +1462,7 @@
 				var rootEl = cState.root;
 				closeComplete();
 				if (rootEl) { loadList(rootEl, currentFilter(rootEl)); }
+				if (solo() && window.ZJOBBook) { window.ZJOBBook.next(payload.id); }   // one question: what comes after it
 			} else {
 				cState.busy = false;
 				refreshGo();

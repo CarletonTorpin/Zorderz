@@ -32,7 +32,14 @@ if ( ! defined( 'ABSPATH' ) ) {
 require_once __DIR__ . '/class-zest-typed-estimate.php';   // typed words, taken apart without an Ai
 require_once __DIR__ . '/class-zest-any-words.php';        // and those of somebody in a hurry, made ready for it
 require_once __DIR__ . '/class-zest-typed-address.php';    // the address in the middle of them
+require_once __DIR__ . '/class-zest-typed-sums.php';       // and what it costs, however it was said
+require_once __DIR__ . '/class-zest-typed-run.php';        // also in one breath, without a comma
+require_once __DIR__ . '/class-zest-typed-whose.php';      // and whose it is, where the address stands right behind them
+require_once __DIR__ . '/class-zest-greeting.php';         // what they are called in "Hi ...,"
+require_once __DIR__ . '/class-zest-deposit-limit.php';    // how much of it may be asked before the work
 require_once __DIR__ . '/class-zest-customer-words.php';   // and a customer's own message
+require_once __DIR__ . '/class-zest-own-prices.php';       // and what they wrote before, said again in other words
+require_once __DIR__ . '/class-zest-typed-parts.php';      // and where not every thing has its price
 require_once __DIR__ . '/class-zest-added-measurements.php';
 require_once __DIR__ . '/class-zest-price-book-lines.php';
 require_once __DIR__ . '/class-zest-sizes.php';            // what was measured, kept apart from the words
@@ -115,6 +122,12 @@ class ZEST_Estimate_Engine {
 		return $out;
 	}
 
+	/** The same, never by the Ai: for a screen that waits for the answer and asks for no estimate (ZEST_Usual::read_person()). */
+	public function plain( string $input, array $context = array() ): array {
+		$input = trim( (string) apply_filters( 'zest_parse_input', $input ) );
+		return '' === $input ? array( 'estimate' => array(), 'rejected' => array() ) : $this->parse_catalog( $input, $context );
+	}
+
 	/**
 	 * Deterministic, Ai-free parse (ZEST_Typed_Estimate): the customer's lines, and item phrases, each matched against
 	 * the Item Engine catalog (longest-alias-wins) and priced from the item's pricing scheme. A price typed on a phrase counts
@@ -133,34 +146,51 @@ class ZEST_Estimate_Engine {
 		$second   = array();
 		$unknown  = __( 'Not in your price list.', 'zorderz' );
 		$any      = empty( $context['measure'] ) && class_exists( 'ZEST_Sheet' ) && ZEST_Sheet::alone() ? ZEST_Any_Words::ready( $input ) : null;   // one person: whatever was typed comes to something to look at
-		$typed    = ZEST_Typed_Estimate::read( $any ? $any['text'] : $input, static function ( string $words ): string {
+		$is_item  = static function ( string $words ) use ( $any ): string {
 			$is = ZEST_Catalog::match( $words );
-			return is_array( $is ) ? (string) ( $is['id'] ?? 'item' ) : '';
-		}, array( 'ZEST_Catalog', 'units_of' ), empty( $context['measure'] ) );
+			return is_array( $is ) && ! ( $any && ZEST_Own_Prices::own( $is ) ) ? (string) ( $is['id'] ?? 'item' ) : '';   // what they wrote before is known below (ZEST_Own_Prices), once it is clear what is work and who it is for
+		};
+		$typed    = $any && ! $any['message']
+			? ZEST_Typed_Parts::read( $any, $is_item, array( 'ZEST_Catalog', 'units_of' ), (int) ( $context['user_id'] ?? 0 ) )
+			: ZEST_Typed_Estimate::read( $any ? $any['text'] : $input, $is_item, array( 'ZEST_Catalog', 'units_of' ), empty( $context['measure'] ) );
 		$rejected = array_map( static function ( string $words ) use ( $unknown ): array {
 			return array( 'text' => $words, 'reason' => $unknown );
 		}, $typed['left'] );
 		if ( $any ) {
 			$typed    = self::whose_words( $typed, $any );
 			$rejected = array();
+			$typed    = self::known_again( $typed, (int) ( $context['user_id'] ?? 0 ) );
 		}
-		foreach ( $typed['phrases'] as $p ) {
-			$item = ZEST_Catalog::match( $p['words'] );
+		foreach ( array_values( $typed['phrases'] ) as $n => $p ) {
+			$own  = $any ? ZEST_Own_Prices::said( $p ) : null;   // what they wrote before, said again
+			$item = $own ? $own['item'] : ZEST_Catalog::match( $p['words'] );
 			$item = is_array( $item ) && 'all' !== $p['one'] ? $item : null;   // one price for several things is a line of its own
-			if ( $item && null !== $p['price'] && ! empty( $item['attributes']['own_words'] ) && class_exists( 'ZDZ_Setup' ) && ! ZDZ_Setup::says_only( $p['words'], $item ) ) {
+			$item = $any && $item && ! $own && ZEST_Own_Prices::own( $item ) ? null : $item;   // "paint door frame" is no "Door"
+			$item = $any && null === $p['price'] && 1 === preg_match( '/' . ZEST_Any_Words::FREE . '\s*\z/iu', $p['words'] ) ? null : $item;   // "2 hinges included": not at the price of the list
+			if ( $item && ! $own && null !== $p['price'] && ! empty( $item['attributes']['own_words'] ) && class_exists( 'ZDZ_Setup' ) && ! ZDZ_Setup::says_only( $p['words'], $item ) ) {
 				$item = null;   // a price remembered for "Door" does not make "door trim repair $80" a door
 			}
 			$p    = $any ? self::taken_as_it_is( $p ) : $p;
+			if ( $own && $item ) {
+				$p = array( 'words' => '' !== $own['name'] ? $own['name'] : (string) $item['display_name'], 'qty' => $own['qty'], 'sized' => false ) + $p;
+			}
 			$why  = self::left_out( $p, null !== $item );
 			if ( $why && $any && empty( $why['is_discount'] ) && ! $p['off'] ) {
 				$known = '' === $typed['customer']['name'] && ! $p['money'] && ZEST_Any_Words::may_be_a_name( $p['text'] ) ? ZEST_Usual::customer_called( $p['text'], (int) ( $context['user_id'] ?? 0 ) ) : '';
+				if ( '' === $known && '' === $typed['customer']['name'] && ! $p['money'] && count( $typed['phrases'] ) > 1 && ( ZEST_Typed_Whose::surely( $p['text'] ) || ( $n > 0 && ( '' === $typed['customer']['street'] || '' !== $typed['customer']['city'] ) && 1 === preg_match( '/,[ \t]*\p{Lu}[\pL\'\x{2019}\-]+\z/u', $input ) && ZEST_Typed_Whose::is_meant( $p['text'], true ) ) ) ) {   // "..., Adeyemi": no phone writes a capital letter there by itself
+					$known = ZEST_Any_Words::as_a_name( trim( $p['text'] ) );
+				}
 				if ( '' !== $known ) {
-					$typed['customer']['name'] = $known;   // somebody they wrote to before: "mow the lawn 45, mike"
-				} elseif ( '' === $typed['customer']['name'] && ! $p['money'] && count( $typed['phrases'] ) > 1 && ZEST_Any_Words::may_be_a_name( $p['text'] ) ) {
+					$typed['customer']['name'] = $known;   // somebody they wrote to before, or one the lists know: "mow the lawn 45, mike"
+				} elseif ( '' === $typed['customer']['name'] && ! $p['money'] && count( $typed['phrases'] ) > 1 && ZEST_Any_Words::may_be_a_name( $p['text'] ) && ! ZEST_Typed_Whose::just_a_thing( $p['text'] ) ) {
 					$rejected[] = array( 'text' => $p['text'], 'reason' => __( 'Is this the customer, or work without a price?', 'zorderz' ), 'maybe_name' => true );
 				} else {
 					$items[] = self::to_be_priced( $p, '' === $typed['customer']['name'] );
 				}
+				continue;
+			}
+			if ( $why && $any && ! empty( $why['is_discount'] ) ) {   // one person decides alone what comes off
+				$items[] = self::off( $p['words'], $why['unit_price'] );
 				continue;
 			}
 			if ( $why ) {
@@ -168,7 +198,7 @@ class ZEST_Estimate_Engine {
 				continue;
 			}
 			$line = array(
-				'description' => $item ? (string) ( $item['display_name'] ?? $p['words'] ) : self::as_a_name( $p['words'] ),
+				'description' => $item && ( ! $own || '' === $own['name'] ) ? (string) ( $item['display_name'] ?? $p['words'] ) : self::as_a_name( $p['words'] ),
 				'item_id'     => $item ? (string) ( $item['id'] ?? '' ) : '',
 				'quantity'    => floor( $p['qty'] ) === $p['qty'] ? (int) $p['qty'] : $p['qty'],
 				'unit_price'  => $p['price'],
@@ -184,11 +214,14 @@ class ZEST_Estimate_Engine {
 				$line['unit_price'] = (float) ( ZEST_Catalog::resolve_price( $line['item_id'], array( 'qty' => 1 ) + ( '' !== $size ? ZEST_Catalog::size_ctx( $line, $line['item_id'] ) : array() ) )['amount'] ?? 0 );
 			} else {
 				$line['typed'] = $p['price'];
+				if ( $any && $item && ( $p['each'] || 1.0 === (float) $p['qty'] ) && abs( $p['price'] - (float) ( ZEST_Catalog::resolve_price( $line['item_id'], array( 'qty' => 1 ) )['amount'] ?? $p['price'] ) ) >= 0.005 ) {
+					$line['own_price'] = true;   // not what the list says: the page offers to keep it from now on
+				}
 				if ( $p['qty'] > 1 && ! $p['each'] ) {
 					$each[] = $p['text'];
 				}
 			}
-			if ( $p['inside'] ) {
+			if ( $p['inside'] && ! ( $any && $p['each'] ) ) {   // "2 faucets 180 each": nothing to wonder about
 				$within[] = $p['text'];
 			}
 			// A number in the words that is no count so far. With a typed price that does not say "each", the price is for all of it, and
@@ -206,7 +239,27 @@ class ZEST_Estimate_Engine {
 			if ( $p['sized'] && empty( $p['plain'] ) ) {
 				$sized[] = $p['words'];
 			}
+			if ( $own && $item && '' !== $own['ask'] ) {
+				$line['how_many'] = $own['ask'];   // "labor", and the list knows what an hour costs
+			}
 			$items[] = $line;
+		}
+		if ( $any && $any['off'] > 0 && $items ) {
+			$sum = 0.0;
+			foreach ( $items as $li ) {
+				$sum = (float) ( $li['unit_price'] ?? 0 ) > 0 || ! empty( $li['is_discount'] ) ? $sum + round( (float) $li['quantity'] * (float) $li['unit_price'], 2 ) : -1.0e12;   // a line still waits for its price
+			}
+			$part       = self::plain_number( $any['off'] ) . '%';
+			$rejected[] = $sum <= 0 ? array(
+				/* translators: %s: a percentage, "10%" */
+				'text'   => sprintf( __( '%s off', 'zorderz' ), $part ),
+				'reason' => __( 'It comes off once every line has its price: type it as an amount then, like "discount 20".', 'zorderz' ),
+			) : null;
+			$rejected   = array_values( array_filter( $rejected ) );
+			if ( $sum > 0 ) {
+				/* translators: %s: a percentage, "10%" */
+				$items[] = self::off( sprintf( __( 'Discount %s', 'zorderz' ), $part ), -round( $sum * $any['off'] / 100, 2 ) );
+			}
 		}
 		if ( $any && ! $items ) {   // nothing but who it is for, a price, or what was said about money: one line to fill in
 			$items = array_map( static function ( string $w ): array { return self::to_be_priced( ZEST_Typed_Estimate::phrase( $w ), false ); }, ZEST_Any_Words::work( $rejected ? '' : $any['text'], $typed['customer']['name'] ) );
@@ -230,7 +283,7 @@ class ZEST_Estimate_Engine {
 			return $out;
 		}
 		$packed       = ZEST_Price_Book_Lines::packages( $items );
-		$items        = $packed['items'];
+		$items        = $any ? self::without_a_sum( $packed['items'] ) : $packed['items'];
 		$inside       = ZEST_Price_Book_Lines::in_the_price( $items );   // their price is in the one of a whole job
 		$bare         = array();
 		$unused       = array();
@@ -246,6 +299,22 @@ class ZEST_Estimate_Engine {
 			} elseif ( (float) ( $li['unit_price'] ?? 0 ) <= 0 && ! in_array( $k, $inside, true ) && ! $any ) {
 				$bare[] = $li['description'];
 			}
+		}
+		if ( $any && count( $items ) > 1 && array_filter( $items, static function ( array $li ): bool { return (float) ( $li['unit_price'] ?? 0 ) > 0; } ) ) {
+			$free  = '/' . ZEST_Any_Words::FREE . '\s*\z/iu';
+			$items = array_map( static function ( array $li ) use ( $free ): array {
+				if ( (float) ( $li['unit_price'] ?? 0 ) > 0 || ! empty( $li['is_discount'] ) || 1 !== preg_match( $free, (string) $li['description'] ) ) {
+					return $li;
+				}
+				unset( $li['own_price'], $li['maybe_name'] );   // "haul away the old gate included": nobody is asked what it costs
+				return array( 'description' => (string) preg_replace( $free, '', (string) $li['description'] ), 'unit_price' => 0.0, 'included' => true, 'sub_description' => __( 'Included', 'zorderz' ) ) + $li;
+			}, $items );
+		}
+		if ( $any && $any['rate'] ) {
+			$items = array_map( static function ( array $li ) use ( $any ): array {
+				$ask = empty( $li['pb'] ) && 1.0 === (float) $li['quantity'] ? $any['rate'][ mb_strtolower( (string) $li['description'] ) ] ?? '' : '';
+				return '' !== $ask ? $li + array( 'how_many' => $ask ) : $li;   // "labor 60/hr": the page asks how many hours
+			}, $items );
 		}
 		if ( $any && $any['message'] ) {
 			$items = array_map( static function ( array $li ): array { return ! empty( $li['own_price'] ) ? $li + array( 'said' => true ) : $li; }, $items );   // the customer's words: nothing for the price list, unless somebody puts them in their own
@@ -278,6 +347,37 @@ class ZEST_Estimate_Engine {
 			if ( $any['tax'] ) {
 				$out['tax_typed'] = $any['tax'];
 			}
+			if ( $any['at'] ) {
+				$each = array_merge( $each, $any['at'] );
+			}
+			if ( $any['total'] > 0 ) {
+				$sum = array_sum( array_map( static function ( array $li ): float { return round( (float) $li['quantity'] * (float) ( $li['unit_price'] ?? 0 ), 2 ); }, $items ) );
+				if ( abs( $sum - $any['total'] ) >= 0.01 && abs( $sum * ( 1 + (float) ( $any['tax']['percent'] ?? 0 ) / 100 ) - $any['total'] ) >= 0.015 ) {
+					$money = static function ( float $v ): string { return class_exists( 'ZDZ_Business_Profile' ) ? ZDZ_Business_Profile::money( $v, floor( $v ) === $v ? 0 : 2 ) : '$' . $v; };
+					/* translators: 1: the total that was typed, "$260", 2: what the lines come to, "$250" */
+					$say[] = sprintf( __( 'You typed a total of %1$s. The lines come to %2$s.', 'zorderz' ), $money( $any['total'] ), $money( $sum ) );
+				}
+			}
+			if ( $any['deposit'] ) {
+				$sum = 0.0;
+				foreach ( $items as $li ) {
+					$sum += round( (float) $li['quantity'] * (float) ( $li['unit_price'] ?? 0 ), 2 );
+				}
+				$at  = array( 'customer_state' => $who['state'], 'customer_street' => $who['street'], 'customer_city' => $who['city'], 'customer_zip' => $who['zip'] );
+				$its = class_exists( 'ZEST_Deposit_Check' ) ? ZEST_Deposit_Check::region( $at ) : '';
+				$ask = ZEST_Deposit_Limit::typed( $any['deposit'], (int) round( max( 0.0, $sum ) * 100 ), $its );
+				$out['estimate']['notes'] = $ask['sentence'];
+				$out['deposit_typed']     = $ask['sentence'];   // it stands under the total
+				if ( '' !== $ask['cut'] ) {
+					/* translators: 1: what was typed, "$100", 2: a sentence that says the limit */
+					$say[] = sprintf( __( 'You typed %1$s. %2$s', 'zorderz' ), $ask['cut'], ZEST_Deposit_Limit::at_most( $its ) );
+				}
+			}
+		}
+		if ( $any && false !== strpos( $input, ' sealed]' ) ) {
+			$say[] = class_exists( 'ZDZ_Sealed' ) && ZDZ_Sealed::can_keep()
+				? __( 'The code you typed is kept with this estimate, for you. Your customer does not see it.', 'zorderz' )
+				: __( 'The code you typed was not kept: this site cannot lock it away yet. Write it down.', 'zorderz' );
 		}
 		if ( '' !== $typed['named'] ) {
 			/* translators: %s: a name */
@@ -320,11 +420,34 @@ class ZEST_Estimate_Engine {
 		return $out;
 	}
 
+	/** "gate 200, latch 60, 260": a number at the end that is what the others come to is no thing of its own. */
+	private static function without_a_sum( array $items ): array {
+		$last = end( $items );
+		if ( count( $items ) < 3 || '' !== trim( (string) $last['description'] ) || '' !== (string) ( $last['item_id'] ?? '' ) ) {
+			return $items;
+		}
+		$rest = array_slice( $items, 0, -1 );
+		$sum  = array_sum( array_map( static function ( array $li ): float { return round( (float) ( $li['quantity'] ?? 1 ) * (float) ( $li['unit_price'] ?? 0 ), 2 ); }, $rest ) );
+		return abs( $sum - (float) ( $last['quantity'] ?? 1 ) * (float) ( $last['unit_price'] ?? 0 ) ) < 0.005 ? $rest : $items;
+	}
+
+	/** Money that comes off, as a line of its own: "Senior discount", or "Discount" where the words say no more than that. */
+	private static function off( string $words, float $amount ): array {
+		$words = trim( (string) preg_replace( '/\s+/u', ' ', $words ), " \t-.,:" );
+		return array( 'description' => '' === $words || 1 === preg_match( '/\A(?:off|less|minus|discount(?:\s+of)?|credit)\z/iu', $words ) ? __( 'Discount', 'zorderz' ) : self::as_a_name( $words ), 'item_id' => '', 'quantity' => 1, 'unit_price' => $amount, 'is_discount' => true );
+	}
+
+	/** "10", "7.5", as the business writes a number. */
+	private static function plain_number( float $n ): string {
+		return class_exists( 'ZDZ_Business_Profile' ) ? ZDZ_Business_Profile::number( $n, floor( $n ) === $n ? 0 : 2 ) : (string) $n;
+	}
+
 	/** A line of one person's words that has no price yet, or a price and no words: what is missing is asked for beside it (new.js). */
 	private static function to_be_priced( array $p, bool $nobody ): array {
 		$words = 1 === preg_match( '/\pL/u', $p['words'] ) ? ( $p['money'] && null === $p['price'] ? $p['text'] : $p['words'] ) : '';
-		return array( 'description' => self::as_a_name( $words ), 'item_id' => '', 'quantity' => null !== $p['qty'] && $p['qty'] >= 1 && floor( $p['qty'] ) === $p['qty'] && '' !== $words ? (int) $p['qty'] : 1, 'unit_price' => (float) $p['price'], 'own_price' => true )
-			+ ( $nobody && ZEST_Any_Words::may_be_a_name( $words ) ? array( 'maybe_name' => true ) : array() );
+		$many  = null !== $p['qty'] && $p['qty'] >= 1 && floor( $p['qty'] ) === $p['qty'] && '' !== $words ? (int) $p['qty'] : ( $p['qty'] > 0 && 1 === preg_match( '/\(per (?:hour|day)\)\z/u', $words ) ? $p['qty'] : 1 );   // "labor 1.5 hours"
+		return array( 'description' => self::as_a_name( $words ), 'item_id' => '', 'quantity' => $many, 'unit_price' => (float) $p['price'], 'own_price' => true )
+			+ ( $nobody && ZEST_Any_Words::may_be_a_name( $words ) && ! ZEST_Typed_Whose::just_a_thing( $words ) ? array( 'maybe_name' => true ) : array() );
 	}
 
 	/** The customer as the words say it beside the boxes ("for Riley at 14 Elm St", "Thanks, Mike"), and what nobody else claimed as work. */
@@ -336,7 +459,7 @@ class ZEST_Estimate_Engine {
 		}
 		if ( '' === $who['zip'] && ( '' !== $any['street'] || '' === $who['street'] ) ) {   // a town without a street is none: "[...], Mike"
 			foreach ( array( 'city', 'state' ) as $k ) {
-				if ( '' !== $who[ $k ] && ( '' !== $any['street'] || ( '' === $who['name'] && ZEST_Any_Words::may_be_a_name( $who[ $k ] ) ) ) ) {
+				if ( '' !== $who[ $k ] && ( '' !== $any['street'] || ( '' === $who['name'] && ZEST_Any_Words::may_be_a_name( $who[ $k ] ) && ! ( 'city' === $k && ZEST_Typed_Address::is_town( $who[ $k ] ) && ! ZEST_Typed_Whose::surely( $who[ $k ] ) ) ) || ( 'city' === $k && '' === $who['state'] && ! ZEST_Typed_Address::is_town( $who[ $k ] ) && ZEST_Typed_Whose::says_something( $who[ $k ] ) ) ) ) {
 					$typed['left'][] = $who[ $k ];
 					$who[ $k ]       = '';
 				}
@@ -365,9 +488,13 @@ class ZEST_Estimate_Engine {
 			}
 			$who['name'] = '';
 		}
-		$who['name']   = ZEST_Any_Words::as_a_name( '' !== $any['name'] && ! $is ? $any['name'] : $who['name'] );
+		$who['name']   = ZEST_Any_Words::as_a_name( (string) preg_replace( '/(?<=\pL{3})\.\z/u', '', '' !== $any['name'] && ! $is ? $any['name'] : $who['name'] ) );
 		if ( ! $any['sure'] && ! $any['message'] && '' === $who['name'] && '' !== $any['city'] && ZEST_Any_Words::may_be_a_name( $any['city'] ) ) {
 			$typed['left'][] = $any['city'];   // "14 Elm St, Mike": the person says which
+			$any['city']     = '';
+		}
+		if ( '' !== $any['city'] && '' === $any['state'] . $any['zip'] && ! $any['message'] && ! ZEST_Typed_Address::is_town( $any['city'] ) && ( ZEST_Any_Words::is_work( $any['city'] ) || ZEST_Typed_Whose::just_a_thing( $any['city'] ) ) ) {
+			$typed['left'][] = $any['city'];   // "14 Elm St, materials"
 			$any['city']     = '';
 		}
 		if ( '' !== $any['street'] && '' === $who['street'] ) {
@@ -379,16 +506,36 @@ class ZEST_Estimate_Engine {
 			$typed['phrases'][] = ZEST_Typed_Estimate::phrase( $words );
 		}
 		$typed['left'] = array();
-		$at            = array_map( static function ( array $p ) use ( $any ): int {
-			$i = strpos( $any['text'], (string) $p['text'] );
-			return false === $i ? PHP_INT_MAX : $i;
+		$last          = 0;
+		$at            = array_map( static function ( array $p ) use ( $any, &$last ): int {
+			$i    = strpos( $any['text'], (string) $p['text'] );
+			$last = false === $i ? $last : $i;
+			return $last;   // one that stands there in other words comes behind the one before it
 		}, $typed['phrases'] );
 		array_multisort( $at, array_keys( $at ), $typed['phrases'] );   // in the order they were written
 		return $typed;
 	}
 
+	/** "Mow lawn trim hedge Riley Reed", without a comma and without a price: two things that they wrote before, and whose it is. */
+	private static function known_again( array $typed, int $uid ): array {
+		$all = array();
+		foreach ( $typed['phrases'] as $p ) {
+			$is = ZEST_Own_Prices::apart( $p, '' !== $typed['customer']['name'] ? null : static function ( string $words ) use ( $uid ): string {
+				$known = ZEST_Usual::customer_called( $words, $uid );
+				return '' !== $known ? $known : ( ZEST_Typed_Whose::surely( $words ) ? ZEST_Any_Words::as_a_name( $words ) : '' );
+			} );
+			$all                       = array_merge( $all, $is['things'] ? array_map( array( 'ZEST_Typed_Estimate', 'phrase' ), $is['things'] ) : array( $p ) );
+			$typed['customer']['name'] = '' !== $is['name'] ? $is['name'] : $typed['customer']['name'];
+		}
+		$typed['phrases'] = $all;
+		return $typed;
+	}
+
 	/** One person's words are not sent back: one price for two things is the price of both, and a number that may be a size counts nothing. */
 	private static function taken_as_it_is( array $p ): array {
+		if ( 'maybe' === $p['off'] ) {
+			$p['off'] = '';   // "shut-off valve 45", "turn off the water and fix the pipe 120": work
+		}
 		if ( '' === $p['off'] && $p['money'] && null === $p['price'] ) {
 			$all = ZEST_Typed_Estimate::phrase( $p['text'], null, null, 'all' );   // "fix the fence and paint the gate $300", "3 shelves $100 total": one line at that price
 			$p   = null !== $all['price'] ? $all : $p;

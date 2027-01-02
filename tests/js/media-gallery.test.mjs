@@ -105,6 +105,7 @@ test('a private photo carries the lock, for its owner and for an administrator; 
   const locked = (g) => g.$$('.zml-cell').filter((c) => c.querySelector('.zml-cell-lock')).map((c) => +c.dataset.id);
   assert.deepEqual(locked(await gallery({ items })), [1]);
   assert.deepEqual(locked(await gallery({ items, cfg: ADMIN })), [1, 4]);
+  assert.deepEqual(locked(await gallery({ items, cfg: { ...ADMIN, alone: '1' } })), [], 'one person has nobody it would be hidden from');
 });
 
 // ----------------------------------------------------------------------------------------- by the day taken

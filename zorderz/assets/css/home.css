@@ -48,6 +48,8 @@ body.zdz-no-ni-chat .bnav .ni-chat,body.zdz-no-ni-team .bnav #ni-team,body.zdz-n
   .zdz-day-acts>*{min-width:130px}
   .zdz-day-tiles:has(+ .zdz-day-new){grid-column:1}
   .zdz-day-new.zdz-btn--block{width:auto;min-width:220px;align-self:center;justify-self:start}
+  .zdz-day .zdz-day-starts,.zdz-day-more{grid-column:1/-1}
+  .zdz-day .zdz-day-starts .zdz-btn{flex:0 1 auto;min-width:180px}
 }
 
 /* Settings → Password (zdz-password.js) */
@@ -104,3 +106,47 @@ button.zdz-set-price{cursor:pointer}
 .zdz-set-way{display:flex;align-items:center;gap:var(--ref-space-2);min-height:48px;padding:0 var(--ref-space-3);border:1px solid var(--sys-border-strong);border-radius:var(--ref-radius-md);cursor:pointer}
 .zdz-set-way input{flex:none;width:22px;height:22px;accent-color:var(--sys-brand)}
 @media (min-width:820px){.zdz-day-start,.zdz-day-setup{grid-column:1/-1}}
+
+/* What somebody comes to begin: the estimate, and the visit beside it. */
+.zdz-day-starts{display:flex;flex-wrap:wrap;gap:var(--ref-space-3)}
+.zdz-day-starts .zdz-btn{flex:1 1 150px;min-height:52px}
+/* The visits after the next one, in a line each. */
+.zdz-day-after{display:flex;gap:var(--ref-space-3);align-items:baseline;width:100%;min-height:48px;padding:var(--ref-space-2) 0;font:inherit;color:inherit;text-align:left;background:none;border:0;border-top:1px solid var(--sys-border);cursor:pointer}
+.zdz-day-after:first-of-type{margin-top:var(--ref-space-3)}
+.zdz-day-after span:last-child{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+/* Book a visit (Jobs), in the kit's sheet. */
+.zjbk textarea.zdz-set-input{resize:none;line-height:1.4}
+.zjbk .zdz-set-field+.zdz-set-field,.zjbk .zjbk-hints+.zdz-set-field,.zjbk .zdz-set-grid{margin-top:var(--ref-space-3)}
+.zjbk .zdz-set-grid .zdz-set-field+.zdz-set-field{margin-top:0}
+.zjbk-hints{display:flex;flex-wrap:wrap;gap:var(--ref-space-2);align-items:center}
+.zjbk-hints:empty{display:none}
+.zjbk-hints:not(:empty){margin-top:var(--ref-space-2)}
+.zjbk-hints>span:first-child{flex-basis:100%}
+.zjbk-chip{display:flex;flex-direction:column;min-height:48px;justify-content:center;padding:var(--ref-space-1) var(--ref-space-3);font:inherit;color:inherit;text-align:left;background:var(--sys-surface-raised);border:1px solid var(--sys-border-strong);border-radius:var(--ref-radius-md);cursor:pointer}
+.zjbk>.zdz-btn{margin-top:var(--ref-space-3)}
+/* A customer (Estimates), in the kit's sheet. */
+.zest-cu-sums{margin:var(--ref-space-2) 0 0;font-weight:var(--sys-font-wt-sb)}
+.zest-cu-acts{display:flex;flex-wrap:wrap;gap:var(--ref-space-2);margin-top:var(--ref-space-3)}
+.zest-cu-acts .zdz-btn{flex:1 1 92px;min-height:48px}
+.zest-cu-head{margin:var(--ref-space-5) 0 0;font-size:1em}
+.zest-cu-row{display:flex;gap:var(--ref-space-3);align-items:center;width:100%;min-height:56px;padding:var(--ref-space-2) 0;font:inherit;color:inherit;text-align:left;background:none;border:0;border-bottom:1px solid var(--sys-border);cursor:pointer}
+.zest-cu-words{flex:1;min-width:0}
+.zest-cu-words>span{display:block}
+.zest-cu-side{white-space:nowrap}
+.zest-cu-side.is-loud{font-weight:var(--sys-font-wt-b)}
+/* What one person's business has built up (zdz-mine.js): a line under the apps, and the sheet. */
+.zdz-mine-strip{display:flex;gap:var(--ref-space-3);align-items:center;width:100%;min-height:56px;margin:var(--ref-space-4) 0;padding:var(--ref-space-3) var(--ref-space-4);font:inherit;color:inherit;text-align:left;background:var(--sys-surface);border:1px solid var(--sys-border);border-radius:var(--ref-radius-lg);cursor:pointer}
+.zdz-mine-words{flex:1;min-width:0}
+.zdz-mine-words>span{display:block}
+.zdz-mine-title{font-weight:var(--sys-font-wt-sb)}
+.zdz-mine-rows{margin-top:var(--ref-space-3)}
+.zdz-mine-row{display:flex;gap:var(--ref-space-3);align-items:baseline;width:100%;min-height:56px;padding:var(--ref-space-3) 0;box-sizing:border-box;font:inherit;color:inherit;text-align:left;background:none;border:0;border-bottom:1px solid var(--sys-border)}
+button.zdz-mine-row{cursor:pointer}
+.zdz-mine-num{font-size:1.35em;font-weight:var(--sys-font-wt-b)}
+.zdz-mine-label{flex:1;color:var(--sys-text-sec)}
+.zdz-mine-acts{display:grid;gap:var(--ref-space-2);margin-top:var(--ref-space-4)}
+.zdz-mine-what{margin:var(--ref-space-4) 0 0;font-weight:var(--sys-font-wt-sb)}
+.zdz-mine-list{margin:var(--ref-space-2) 0 0;padding-left:1.2em}
+.zdz-ask-file{justify-self:center}
+#zdz-settings-more>summary{display:flex;align-items:center;min-height:48px;font-weight:var(--sys-font-wt-sb);cursor:pointer}
+#zdz-settings-more>.settings-section{margin-top:var(--ref-space-4)}

@@ -138,7 +138,7 @@ class ZEST_Dashboard {
 	 */
 	public static function ajax_parse(): void {
 		$uid  = self::guard();
-		$text = isset( $_POST['text'] ) ? (string) apply_filters( 'zest_parse_input', sanitize_textarea_field( wp_unslash( $_POST['text'] ) ) ) : ''; // phpcs:ignore WordPress.Security.NonceVerification.Missing -- nonce verified in guard() above
+		$text = isset( $_POST['text'] ) ? (string) apply_filters( 'zest_parse_input', sanitize_textarea_field( ZEST_Any_Words::mails( (string) wp_unslash( $_POST['text'] ) ) ) ) : ''; // phpcs:ignore WordPress.Security.ValidatedSanitizedInput, WordPress.Security.NonceVerification.Missing -- sanitize_textarea_field() around it: mails() only keeps an address in pointed brackets from being cut out as a tag; nonce verified in guard() above
 		$key  = isset( $_POST['key'] ) ? sanitize_key( wp_unslash( $_POST['key'] ) ) : ''; // phpcs:ignore WordPress.Security.NonceVerification.Missing -- as above
 		$ctx  = ZEST_Background::new_ctx( $uid );
 		if ( class_exists( 'ZEST_Sealed' ) && '' !== ZEST_Sealed::current_hold() ) {

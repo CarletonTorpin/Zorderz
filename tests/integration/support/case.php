@@ -119,6 +119,29 @@ abstract class ZDZ_Database_Case extends WP_UnitTestCase {
 		return $uid;
 	}
 
+	/** A request of an app's own page (admin-ajax.php), asked as this person: [ success, data ]. */
+	protected function page_asks( int $uid, string $action, string $nonce, array $post ): array {
+		wp_set_current_user( $uid );
+		$_POST    = wp_slash( array_map( 'strval', $post ) ) + array( 'nonce' => wp_create_nonce( $nonce ) );
+		$_REQUEST = $_POST;
+		$end      = static function () { return static function () { throw new WPDieException( 'sent' ); }; };
+		add_filter( 'wp_doing_ajax', '__return_true' );
+		add_filter( 'wp_die_ajax_handler', $end, 99 );
+		ob_start();
+		try {
+			do_action( 'wp_ajax_' . $action );
+			$this->fail( "$action did not answer" );
+		} catch ( WPDieException $e ) {
+			$said = json_decode( (string) ob_get_clean(), true );
+		} finally {
+			remove_filter( 'wp_die_ajax_handler', $end, 99 );
+			remove_filter( 'wp_doing_ajax', '__return_true' );
+			$_POST    = array();
+			$_REQUEST = array();
+		}
+		return array( (bool) ( $said['success'] ?? false ), $said['data'] ?? null );
+	}
+
 	/** Call a method of a class, also one it keeps to itself: a statement is run by the class that owns it, as the app does. */
 	protected static function call( string $class, string $method, ...$args ) {
 		$m = new ReflectionMethod( $class, $method );

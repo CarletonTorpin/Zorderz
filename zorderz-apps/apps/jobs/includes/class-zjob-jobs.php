@@ -729,6 +729,13 @@ class ZJOB_Jobs {
 				sprintf( 'Set job #%d to %s', $id, $status ),
 				[ 'job_id' => $id, 'status' => $status ] );
 		}
+		if ( 'in_progress' === $status && 'in_progress' !== (string) $row['status'] ) {
+			/** Work on a job begins. @param int $id @param int $who who does it @param string $label whose job it is */
+			do_action( 'zjob_work_started', $id, (int) $row['assigned_user_id'], (string) ( $row['customer_name'] ?? '' ) );
+		} elseif ( 'in_progress' === (string) $row['status'] && 'in_progress' !== $status ) {
+			/** Work that had begun is not going on, and it was not finished by whoever does it. */
+			do_action( 'zjob_work_left', $id, (int) $row['assigned_user_id'] );
+		}
 		return [ 'ok' => true, 'error' => '', 'current' => $status ];
 	}
 
@@ -1093,6 +1100,9 @@ class ZJOB_Jobs {
 			sprintf( 'Marked own part complete on job #%d (%s, location %s via %s)',
 				$id, $media_ids ? count( $media_ids ) . ( 1 === count( $media_ids ) ? ' photo' : ' photos' ) : 'without a photo', $verified ? 'verified' : 'unverified', (string) ( $loc['method'] ?? 'none' ) ),
 			[ 'job_id' => $id, 'media_ids' => $media_ids, 'verified' => (bool) $verified, 'location_method' => (string) ( $loc['method'] ?? 'none' ) ] );
+
+		/** Whoever does the work has finished it. */
+		do_action( 'zjob_work_finished', $id, (int) $row['assigned_user_id'] );
 
 		$out['ok']        = true;
 		$out['status']    = 'pending_close';

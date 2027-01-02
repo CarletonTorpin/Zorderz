@@ -10,17 +10,19 @@ import { spawnSync } from 'node:child_process';
 const ROOT = new URL('../../../', import.meta.url).pathname;
 const APP = ROOT + 'zorderz-apps/apps/notes/';
 
-/** What the server sends the page (its words and the openings of a reminder), asked of the app's own PHP; null without PHP. */
-export function fromPhp(asks = []) {
+/** What the server sends the page (its words and the openings of a reminder), asked of the app's own PHP; null without PHP. alone: for one person. */
+export function fromPhp(asks = [], alone = false) {
   const code = `
     define('ABSPATH', '/'); define('ZNOTE_APP_ID', 'zdz-notes');
     function __($s, $d = null) { return $s; } function get_option($k, $d = false) { return $d; } function apply_filters($h, $v = null) { return $v; }
+    ${alone ? 'final class ZDZ_Home_Start { public static function alone() { return true; } }' : ''}
     require '${ROOT}zorderz/inc/interface-zdz-app.php';
-    foreach (array('pack', 'remind', 'app') as $f) { require '${APP}includes/class-znote-' . $f . '.php'; }
+    foreach (array('pack', 'remind', 'alone', 'app') as $f) { require '${APP}includes/class-znote-' . $f . '.php'; }
     echo json_encode(array('i18n' => ZNOTE_App::words(), 'remind' => ZNOTE_Remind::for_js(),
       'yes' => array_map(array('ZNOTE_Remind', 'is_reminder'), json_decode(stream_get_contents(STDIN), true))));`;
   const r = spawnSync('php', ['-r', code], { input: JSON.stringify(asks), encoding: 'utf8' });
-  if (r.error || r.status !== 0) { return null; }
+  if (r.error) { return null; }
+  if (r.status !== 0) { throw new Error('php: ' + (r.stderr || r.stdout)); }   // PHP is there and the app's own words are not: no reason to pass them over
   return JSON.parse(r.stdout);
 }
 

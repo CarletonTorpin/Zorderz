@@ -88,6 +88,10 @@ class ZSCH_Widget {
 			true
 		);
 		// Decided before anything is enqueued or handed to the page.
+		$one       = class_exists( 'ZJOB_Book' ) && ZJOB_Book::on( (int) $user_id );   // one person runs everything
+		if ( $one && class_exists( 'ZSCH_Book_Assets' ) ) {
+			wp_enqueue_script( 'zsch-days-off-js', ZSCH_PLUGIN_URL . 'assets/js/days-off.js', array( 'zsch-widget-js', 'zsch-visits-js' ), ZSCH_Book_Assets::ver( 'assets/js/days-off.js' ), true );
+		}
 		$pv        = class_exists( 'ZSCH_Privacy_View' ) && ZSCH_Privacy_View::is_on( (int) $user_id );
 		$can_write = zsch_user_can_write( $user_id );
 		$is_admin  = ZSCH_Appointments::viewer_is_admin( $user_id );
@@ -141,7 +145,8 @@ class ZSCH_Widget {
 			'words'     => self::words(),
 			// The Month: a strip of weeks, a week and a day. A site that would rather have a plain month grid sets the
 			// option zsch_views_v2 to 'no'.
-			'viewsV2'   => ( get_option( 'zsch_views_v2', 'yes' ) !== 'no' ),
+			'viewsV2'   => $one ? 'yes' === get_option( 'zsch_views_v2', '' ) : ( get_option( 'zsch_views_v2', 'yes' ) !== 'no' ),   // one person has the plain one
+			'one'       => $one,
 			'weekStart' => ZSCH_Booking::week_start(),
 			'paint'     => ZSCH_Visits::paint_hours(),
 			// Connected Calendars (absent/false when flag is down; the
@@ -196,7 +201,11 @@ class ZSCH_Widget {
 						</button>
 					<?php endif; ?>
 					<?php if ( $can_write && ! $pv ) : ?>
+						<?php if ( $one ) : // a visit is what goes on the calendar, and one button puts it there ?>
+						<button type="button" class="zsch-w-add" id="zsch-add" data-book="1"><?php esc_html_e( '+ Book', 'zorderz' ); ?></button>
+						<?php else : ?>
 						<button type="button" class="zsch-w-add" id="zsch-add">+ New</button>
+						<?php endif; ?>
 					<?php endif; ?>
 				</div>
 			</header>
@@ -212,7 +221,7 @@ class ZSCH_Widget {
 			<div class="zsch-w-asks" id="zsch-asks" role="region" aria-label="<?php esc_attr_e( 'Another time', 'zorderz' ); ?>" hidden></div>
 
 			<!-- Filter chips (scope) -->
-			<div class="zsch-w-filters" id="zsch-filters">
+			<div class="zsch-w-filters<?php echo $one ? ' is-one' : ''; ?>" id="zsch-filters">
 				<button type="button" class="zsch-w-chip is-active" data-scope="all">All</button>
 				<button type="button" class="zsch-w-chip" data-scope="personal">My appointments</button>
 				<button type="button" class="zsch-w-chip" data-scope="shared">Team calendar</button>
@@ -225,7 +234,7 @@ class ZSCH_Widget {
 					<div id="zsch-board"></div>
 				</section>
 
-				<section class="zsch-w-pane" id="zsch-pane-month" role="tabpanel" aria-label="<?php esc_attr_e( 'Month', 'zorderz' ); ?>" hidden>
+				<section class="zsch-w-pane<?php echo $one ? ' is-dots' : ''; ?>" id="zsch-pane-month" role="tabpanel" aria-label="<?php esc_attr_e( 'Month', 'zorderz' ); ?>" hidden>
 					<!-- Month strip → week row → day drill-down.
 					     Hidden until JS confirms viewsV2; the plain grid below is for a
 					     site that turned it off. All navigation is TAP-driven with
@@ -248,7 +257,10 @@ class ZSCH_Widget {
 					<div class="zsch-w-grid" id="zsch-grid"></div>
 				</section>
 
-				<section class="zsch-w-pane" id="zsch-pane-availability" role="tabpanel" aria-label="My availability" hidden>
+				<section class="zsch-w-pane<?php echo $one ? ' is-one' : ''; ?>" id="zsch-pane-availability" role="tabpanel" aria-label="My availability" hidden>
+					<?php if ( $one ) : // which days, from and to: assets/js/days-off.js. What a team paints stays in the page, unseen, for the script that knows it. ?>
+					<div id="zsch-days-off"></div>
+					<?php endif; ?>
 					<div class="zsch-w-avail-toolbar">
 						<p class="zsch-w-hint">Pick <strong>Free</strong>, <strong>Busy</strong>, or <strong>Clear</strong>, then <strong>drag down a day</strong> to paint your hours (<?php echo esc_html( ZSCH_Visits::range_label( sprintf( '%02d:00', $paint['first'] ), sprintf( '%02d:00', $paint['last'] ) ) ); ?>). One day at a time; hold a day to edit it larger. Or tap <strong>Dictate</strong> to say it, e.g. &ldquo;free Monday to Wednesday.&rdquo;</p>
 						<div class="zsch-w-avail-actions" role="group" aria-label="Paint mode">
@@ -279,7 +291,7 @@ class ZSCH_Widget {
 			<div class="zsch-w-loading" id="zsch-loading" hidden><span class="zsch-w-spin"></span> Loading…</div>
 
 			<!-- Event editor modal -->
-			<div class="zsch-w-modal" id="zsch-modal" hidden>
+			<div class="zsch-w-modal<?php echo $one ? ' is-one' : ''; ?>" id="zsch-modal" hidden>
 				<div class="zsch-w-modal-card" role="dialog" aria-modal="true" aria-labelledby="zsch-modal-title">
 					<header class="zsch-w-modal-hdr">
 						<h3 id="zsch-modal-title">New appointment</h3>
@@ -292,8 +304,8 @@ class ZSCH_Widget {
 							<div class="zsch-w-slots" id="zsch-from-slots" role="group" aria-label="<?php esc_attr_e( 'Free times', 'zorderz' ); ?>"></div>
 						</div>
 						<label class="zsch-w-field">
-							<span>Title</span>
-							<input type="text" id="zsch-f-title" autocomplete="off" placeholder="e.g. Install, Job #4821">
+							<span><?php echo esc_html( $one ? __( 'What is it? (optional)', 'zorderz' ) : 'Title' ); ?></span>
+							<input type="text" id="zsch-f-title" autocomplete="off" placeholder="<?php echo esc_attr( $one ? __( 'Dentist, or pick up material', 'zorderz' ) : 'e.g. Install, Job #4821' ); ?>">
 						</label>
 						<?php /* A time somebody else set is seen here, and asked about. */ ?>
 						<div class="zsch-w-from" id="zsch-ask-time" hidden>
@@ -312,12 +324,12 @@ class ZSCH_Widget {
 						</div>
 						<label class="zsch-w-check"><input type="checkbox" id="zsch-f-allday"> All day</label>
 						<label class="zsch-w-field">
-							<span>Location</span>
+							<span><?php echo esc_html( $one ? __( 'Where? (optional)', 'zorderz' ) : 'Location' ); ?></span>
 							<input type="text" id="zsch-f-location" autocomplete="off" placeholder="Address or place">
 						</label>
 						<?php /* Which Project it is for: drawn by the script once it has asked (ZSCH_Editor). */ ?>
-						<div class="zsch-w-field" id="zsch-project" role="group" aria-label="<?php esc_attr_e( 'Project', 'zorderz' ); ?>" hidden></div>
-						<div class="zsch-w-field-row">
+						<div class="zsch-w-field zsch-w-office" id="zsch-project" role="group" aria-label="<?php esc_attr_e( 'Project', 'zorderz' ); ?>" hidden></div>
+						<div class="zsch-w-field-row zsch-w-office">
 							<label class="zsch-w-field">
 								<span>Calendar</span>
 								<select id="zsch-f-scope">
@@ -352,7 +364,7 @@ class ZSCH_Widget {
 						</label>
 						<?php /* The people with an account who are on it. Adding one shows them the whole appointment, a private one too,
 						  * and the hint says so before the press. */ ?>
-						<div class="zsch-w-field" id="zsch-people" role="group" aria-labelledby="zsch-people-h">
+						<div class="zsch-w-field zsch-w-office" id="zsch-people" role="group" aria-labelledby="zsch-people-h">
 							<span id="zsch-people-h"><?php esc_html_e( 'People', 'zorderz' ); ?></span>
 							<div class="zsch-w-people" id="zsch-people-on"></div>
 							<?php if ( $can_write ) : ?>
@@ -364,12 +376,12 @@ class ZSCH_Widget {
 							<p class="zsch-w-hint" id="zsch-invited" hidden></p>
 						</div>
 						<?php if ( $invites ) : ?>
-						<label class="zsch-w-field">
+						<label class="zsch-w-field zsch-w-office">
 							<span>Invite (emails, comma-separated)</span>
 							<input type="text" id="zsch-f-attendees" autocomplete="off" placeholder="name@example.com, …">
 						</label>
 						<?php endif; ?>
-						<p class="zsch-w-sync-note" id="zsch-sync-note"></p>
+						<p class="zsch-w-sync-note zsch-w-office" id="zsch-sync-note"></p>
 					</div>
 					<footer class="zsch-w-modal-ftr">
 						<button type="button" class="zsch-w-btn zsch-w-btn--danger" id="zsch-delete" hidden>Delete</button>
@@ -508,6 +520,30 @@ class ZSCH_Widget {
 			'for_owner' => __( 'It goes on %s\'s calendar.', 'zorderz' ),
 			'free'      => __( 'Free times:', 'zorderz' ),
 			'gone'      => __( 'That appointment is not there any more.', 'zorderz' ),
+			// one person: time of their own
+			'own_new'   => __( 'Block time for yourself', 'zorderz' ),
+			'own_edit'  => __( 'Change this time', 'zorderz' ),
+			'own_blank' => __( 'Busy', 'zorderz' ),
+			'own_add'   => __( '+ Book', 'zorderz' ),
+			'off'       => __( 'Off', 'zorderz' ),
+			'off_says'  => __( 'Pick the days you do not work. Book a visit on one of them, and you are asked first.', 'zorderz' ),
+			'off_first' => __( 'First day off', 'zorderz' ),
+			'off_last'  => __( 'Last day off', 'zorderz' ),
+			'off_pick'  => __( 'Pick the days first', 'zorderz' ),
+			/* translators: %s: the days ("Mon Jan 4", "Mon Jan 4 to Fri Jan 8") */
+			'off_take'  => __( 'Take %s off', 'zorderz' ),
+			/* translators: 1: the first day, 2: the last day */
+			'off_span'  => __( '%1$s to %2$s', 'zorderz' ),
+			/* translators: %s: the days */
+			'off_done'  => __( 'You are off: %s.', 'zorderz' ),
+			/* translators: %s: visits and their days */
+			'off_booked' => __( 'Booked on those days already: %s.', 'zorderz' ),
+			/* translators: 1: what a visit is for, 2: its day */
+			'off_visit' => __( '%1$s on %2$s', 'zorderz' ),
+			'off_coming' => __( 'Your days off', 'zorderz' ),
+			'off_none'  => __( 'None yet.', 'zorderz' ),
+			'off_remove' => __( 'Remove', 'zorderz' ),
+			'off_failed' => __( 'That did not work. Try again.', 'zorderz' ),
 			// who is on it
 			/* translators: %s: a person's name */
 			'you'       => __( '%s (you)', 'zorderz' ),

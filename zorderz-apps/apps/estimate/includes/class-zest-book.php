@@ -652,7 +652,8 @@ class ZEST_Book {
 		if ( ! is_array( $rows ) || self::failed() ) {
 			return null;
 		}
-		$out = array();
+		$out   = array();
+		$alone = ZEST_Sheet::alone();
 		foreach ( $rows as $r ) {
 			$amount = round( (float) $r['total_amount'], 2 );
 			$paid   = round( (float) $r['amount_paid'], 2 );
@@ -669,6 +670,7 @@ class ZEST_Book {
 				'id'       => 'own' . (int) $r['id'],                          // never an id the billing system's requests take
 				'own'      => true,
 				'row'      => (int) $r['id'],
+				'of'       => (int) ( $r['source_estimate_id'] ?? 0 ),          // the estimate here that it was made from
 				'number'   => self::clip( self::text( $r['invoice_number'] ), 40 ),
 				'customer' => self::clip( self::text( '' !== trim( (string) $r['customer_name'] ) ? $r['customer_name'] : ( $r['customer_org'] ?? '' ) ), 120 ),
 				'sp'       => $sp,
@@ -685,7 +687,7 @@ class ZEST_Book {
 				'due'      => $due,
 				'paid_on'  => self::date( $r['paid_at'] ?? '' ),
 				'estimate' => '',
-			);
+			) + ( $alone && empty( $r['sent_at'] ) ? array( 'unsent' => true ) : array() );   // one person is told on home too which ones did not go out
 		}
 		return $out;
 	}

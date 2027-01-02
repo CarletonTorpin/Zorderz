@@ -118,12 +118,13 @@
     if (k.away) { return t('away', k.away); }
     return k.kind === 'hangers' ? t('duringWalk') : t('there');
   }
+  function alone() { return cfg().alone === 'on'; }   // one person runs everything: nobody else could see a note
   function meta(n, withJob, withMkt) {
     var m = h('div', 'znote-meta');
-    var line = who(n);
+    var line = alone() ? h('span', 'znote-who') : who(n);
     var bits = [n.edited ? t('edited', n.written) : n.written];
-    if (n.mine) { bits.push(n.share === 'job' ? t('onTheJob') : t('justYou')); }
-    line.appendChild(h('span', 'znote-meta-t', '· ' + bits.join(' · ')));
+    if (n.mine && !alone()) { bits.push(n.share === 'job' ? t('onTheJob') : t('justYou')); }
+    line.appendChild(h('span', 'znote-meta-t', (alone() ? '' : '· ') + bits.join(' · ')));
     m.appendChild(line);
     if (withJob && n.anchor) { m.appendChild(h('span', 'znote-meta-job', jobWords(n))); }
     if (withMkt && n.mkt && n.mkt.label) { m.appendChild(h('span', 'znote-meta-job znote-meta-mkt', n.mkt.label)); }
@@ -188,7 +189,7 @@
 
     // Which job. Nothing about jobs is drawn where no app answers for them.
     var onJob = !!(n.anchor && !n.anchor.closed);
-    if (jobs() || n.anchor) {
+    if ((jobs() && !(alone() && !n.anchor && !(opts.ask && opts.ask.length))) || n.anchor) {
       var job = section(t('job'));
       if (n.anchor) {
         var why = { opened: t('whyOpened'), here: t('whyHere'), photos: t('whyPhotos'), chosen: t('whyChosen'), named: t('whyNamed') }[n.anchor.why] || '';
@@ -323,7 +324,7 @@
         cs.appendChild(change(btn(t('undo'), 'secondary', 'zdz-btn--sm znote-charts-undo'), 'znote_set_when', undo, 'when'));
         when.appendChild(cs);
       }
-      if (n.fix) { box.appendChild(h('p', 'znote-hint znote-fix', n.fix === 'none' ? t('noFix') : t('fixKept'))); }
+      if (n.fix && !alone()) { box.appendChild(h('p', 'znote-hint znote-fix', n.fix === 'none' ? t('noFix') : t('fixKept'))); }
     } else if (n.when && n.when.words) {
       box.appendChild(h('p', 'znote-hint', n.when.words + '.'));
     }
@@ -437,13 +438,21 @@
     return s;
   }
 
-  function openOne(n, onChange, job) {
+  function openOne(n, onChange, job, due) {
     var ui = kit();
     if (!ui) { return; }
-    var box = h('div', 'znote-saved');
-    ui.sheet({ title: n.mine ? t('yourNote') : t('note'), body: box, actions: [{ label: t('close'), kind: 'secondary' }] });
+    var box = h('div', 'znote-saved'), acts = [{ label: t('close'), kind: 'secondary' }];
+    if (due) { acts.push({ label: t('done'), kind: 'primary', onClick: function () { return ajax('znote_done', { id: n.id, done: 1 }).then(function () { refreshToday(); return true; }); } }); }
+    ui.sheet({ title: n.mine ? t('yourNote') : t('note'), body: box, actions: acts });
     details(box, n, { onChange: onChange, job: job });
   }
+
+  // openApp( 'zdz-notes', { note: 12 } ): what came up today, pressed on the home screen of somebody who works alone. With Done.
+  d.addEventListener('zdz_app_launch', function (e) {
+    var x = (e && e.detail) || {}, id = x.options && JOB.test(String(x.options.note)) ? String(x.options.note) : '';
+    if (x.appId !== 'zdz-notes' || !id || !kit()) { return; }
+    ajax('znote_one', { id: id }).then(function (r) { if (r && r.note) { openOne(r.note, refreshToday, '', true); } }, function (er) { kit().toastError(er); });
+  });
 
   /* ------------------------------------------------------------------ a list of notes */
 

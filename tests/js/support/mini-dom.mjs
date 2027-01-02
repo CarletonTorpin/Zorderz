@@ -215,19 +215,19 @@ function cut(s, at) {
 function build(sel) {
   const lists = cut(String(sel), ',').map((one) => {
     const parts = cut(one, ' >').map((t) => (t === '>' ? t : simple(t)));
-    const up = (i, n) => {
+    const up = (i, n, from) => {
       if (i < 0) { return true; }
-      if (parts[i] === '>') { return n.parentNode instanceof Element && parts[i - 1](n.parentNode) && up(i - 2, n.parentNode); }
-      for (let p = n.parentNode; p instanceof Element; p = p.parentNode) { if (parts[i](p) && up(i - 1, p)) { return true; } }
+      if (parts[i] === '>') { return n.parentNode instanceof Element && parts[i - 1](n.parentNode, from) && up(i - 2, n.parentNode, from); }
+      for (let p = n.parentNode; p instanceof Element; p = p.parentNode) { if (parts[i](p, from) && up(i - 1, p, from)) { return true; } }
       return false;
     };
-    return (el) => parts[parts.length - 1](el) && up(parts.length - 2, el);
+    return (el, from) => parts[parts.length - 1](el, from) && up(parts.length - 2, el, from);
   });
-  return (el) => lists.some((t) => t(el));
+  return (el, from) => lists.some((t) => t(el, from));
 }
 function simple(sel) {
   const tests = [];
-  const re = /^(?:([a-z][a-z0-9]*|\*)|#([\w-]+)|\.([\w-]+)|\[([\w-]+)(?:([\^$*]?)=(?:"([^"]*)"|'([^']*)'|([^\]]*)))?\]|:not\(([^()]*)\)|:(checked|disabled|first-child|last-child))/i;
+  const re = /^(?:([a-z][a-z0-9]*|\*)|#([\w-]+)|\.([\w-]+)|\[([\w-]+)(?:([\^$*]?)=(?:"([^"]*)"|'([^']*)'|([^\]]*)))?\]|:not\(([^()]*)\)|:(checked|disabled|first-child|last-child|scope))/i;
   for (let s = sel; s;) {
     const m = re.exec(s);
     if (!m) { throw new Error('mini-dom cannot read the selector ' + sel); }
@@ -235,9 +235,9 @@ function simple(sel) {
     if (m[1]) { const t = m[1].toLowerCase(); tests.push((e) => t === '*' || e.localName === t); } else if (m[2]) { tests.push((e) => e.id === m[2]); } else if (m[3]) { tests.push((e) => e.classList.contains(m[3])); } else if (m[4]) {
       const want = m[6] ?? m[7] ?? m[8];
       tests.push((e) => { const v = e.getAttribute(m[4]); return v !== null && (want === undefined || (m[5] === '^' ? v.startsWith(want) : m[5] === '$' ? v.endsWith(want) : m[5] === '*' ? v.includes(want) : v === want)); });
-    } else if (m[9] !== undefined) { const not = compile(m[9]); tests.push((e) => !not(e)); } else { tests.push((e) => (m[10] === 'checked' ? e.checked : m[10] === 'disabled' ? e.disabled : m[10] === 'first-child' ? !e.previousElementSibling : !e.nextElementSibling)); }
+    } else if (m[9] !== undefined) { const not = compile(m[9]); tests.push((e) => !not(e)); } else { tests.push((e, from) => (m[10] === 'scope' ? e === from : m[10] === 'checked' ? e.checked : m[10] === 'disabled' ? e.disabled : m[10] === 'first-child' ? !e.previousElementSibling : !e.nextElementSibling)); }
   }
-  return (e) => tests.every((t) => t(e));
+  return (e, from) => tests.every((t) => t(e, from));
 }
 
 function parse(html, into) {

@@ -199,7 +199,8 @@ class ZEST_Followup_Ajax {
 		if ( $uid <= 0 || ZEST_Access::is_kiosk( $uid ) ) {
 			return false;
 		}
-		$can = ZEST_Access::is_admin_tier( $uid );
+		// One person: whom to write to once more stands on their home screen (ZEST_Home_Day::chase()), and there is nobody to tell.
+		$can = ZEST_Access::is_admin_tier( $uid ) && ! ZEST_Sheet::alone();
 		if ( ! $can ) {
 			$u   = get_userdata( $uid );
 			$can = $u && in_array( 'zdz_operator', (array) $u->roles, true ) && self::sees_others( $uid );
@@ -432,7 +433,7 @@ class ZEST_Followup_Ajax {
 		return array(
 			'map'  => $map,
 			'any'  => array_fill_keys( array_map( 'intval', $any ), true ),
-			'meta' => array( 'can_send' => self::can_send( $uid ), 'alone' => self::alone( $uid ), 'outcomes' => $outcomes, 'channels' => $channels, 'max_note' => ZEST_Followup::MAX_NOTE )
+			'meta' => array( 'can_send' => self::can_send( $uid ), 'alone' => self::alone( $uid ), 'solo' => ZEST_Sheet::alone(), 'outcomes' => $outcomes, 'channels' => $channels, 'max_note' => ZEST_Followup::MAX_NOTE )
 				+ ( class_exists( 'ZEST_Follow_Lines' ) ? ZEST_Follow_Lines::list_meta( $uid ) : array() ),
 		);
 	}

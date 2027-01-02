@@ -285,7 +285,7 @@ final class ZEST_Readings {
 			'group'  => (string) ( $ctx['group'] ?? '' ),
 			'number' => (string) ( $ctx['number'] ?? '' ),
 			'twin'   => $made,
-		) + ZEST_Reading_Photos::for_card( $ctx, (array) ( $est['image_urls'] ?? array() ), (int) $row['user_id'] );
+		) + ( absint( $est['billed'] ?? 0 ) > 0 ? array( 'billed' => absint( $est['billed'] ) ) : array() ) + ZEST_Reading_Photos::for_card( $ctx, (array) ( $est['image_urls'] ?? array() ), (int) $row['user_id'] );
 	}
 
 	/** "2:14 PM" today, with the day before that. */
@@ -321,6 +321,9 @@ final class ZEST_Readings {
 		}
 		if ( ! array_key_exists( 'billing_cust_id', $new ) ) {
 			unset( $res['estimate']['billing_cust_id'], $res['estimate']['picked'] );
+		}
+		if ( absint( $estimate['billed'] ?? 0 ) > 0 ) {
+			$new['billed'] = absint( $estimate['billed'] );   // the work is done: the visit whose invoice this is
 		}
 		$res['estimate'] = $new + $res['estimate'];
 		if ( isset( $estimate['rejected'] ) && is_array( $estimate['rejected'] ) ) {

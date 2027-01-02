@@ -710,6 +710,17 @@ h1,h2,h3,h4,h5,h6{font-weight:var(--sys-font-wt-sb);line-height:1.25}
 :root[data-theme="sunlight"] .bnav-logo{
   background:var(--sys-surface-subtle);border-radius:var(--ref-radius-md)}
 
+/* One person: the word "Settings" stands under it, as under the others; above it a gear, their letters, or their logo. */
+:root .bnav-logo.is-one{flex:1;flex-direction:column;gap:2px;min-height:44px;padding:4px 0;background:none;color:var(--sys-text-ter)}
+.bnav-logo.is-one svg{width:22px;height:22px;stroke-width:var(--sys-icon-wt)}
+.bnav-logo.is-one img{max-height:22px;max-width:76px}
+.bnav-logo.is-one .bnav-logo-text{font-size:17px;line-height:22px}
+.bnav-logo.is-one .ni-label{font-size:var(--ref-font-xs);font-weight:var(--sys-font-wt-md)}
+.bnav-logo.is-one.settings-active,.bnav-logo.is-one.settings-active .ni-label{color:var(--sys-brand)}
+.bnav-logo.is-one.settings-active::after{content:none}
+:root[data-theme="light"] .bnav-logo.is-one img,
+:root[data-theme="sunlight"] .bnav-logo.is-one img{background:var(--sys-surface-subtle);border-radius:var(--ref-radius-sm,8px)}
+
 /* Settings-active state: highlight logo when settings view is open */
 .bnav-logo.settings-active{opacity:1;position:relative}
 .bnav-logo.settings-active::after{content:'';position:absolute;bottom:2px;
@@ -1059,6 +1070,11 @@ body.app-active #view-main{pointer-events:none}
     object-fit: contain;
   }
   .bnav-logo-text { font-size: 22px; } /* three wide letters ("MWW") fit the bar */
+  :root .bnav-logo.is-one { flex: none; min-height: 76px; }
+  .bnav-logo.is-one svg { width: 32px; height: 32px; }
+  .bnav-logo.is-one img { max-height: 32px; max-width: 64px; }
+  .bnav-logo.is-one .bnav-logo-text { font-size: 22px; line-height: 32px; }
+  .bnav-logo.is-one .ni-label { font-size: 16px; }
   .bnav-logo.settings-active::after {
     bottom: auto;
     left: 0;
